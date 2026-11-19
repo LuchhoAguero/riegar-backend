@@ -10,14 +10,19 @@ const { createIrrigationSimulationRouter } = require("./routes/irrigation-simula
 const { ACTIVE_DESCRIPTOR, ACTIVE_V2 } = require("./services/irrigation-simulations.versions");
 const { createTrialBudget } = require("./staging-trial-budget");
 
-function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationUserId, creationFarmId, trialId, trialPublicKey }, descriptor) {
+function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationScope = "trial", creationUserId, creationFarmId, trialId, trialPublicKey }, descriptor) {
+  const ownersEnabled = creationEnabled === true && creationScope === "owners" &&
+    [creationUserId, creationFarmId, trialId, trialPublicKey].every(value => value === undefined);
   let budget;
-  if (creationEnabled === true) {
+  if (creationEnabled === true && creationScope === "trial") {
     try { budget = createTrialBudget({ trialId, userId: creationUserId, farmId: creationFarmId, publicKey: trialPublicKey }); }
     catch { budget = null; }
   }
-  const canCreate = req => creationEnabled === true && Number.isInteger(creationUserId) &&
-    creationUserId > 0 && creationUserId <= 4294967295 && req.user?.userId === creationUserId && budget?.available() === true;
+  const canCreate = req => {
+    const userId = req.user?.userId;
+    if (!Number.isInteger(userId) || userId < 1 || userId > 4294967295) return false;
+    return ownersEnabled || (userId === creationUserId && budget?.available() === true);
+  };
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     const started = Date.now();
@@ -43,20 +48,28 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
   app.post("/api/contact", (req, res) => {
     res.status(503).json({ error: "El correo está deshabilitado en staging.", code: "STAGING_CONTACT_DISABLED" });
   });
-  app.get("/api/capabilities/irrigation", auth, (req, res) => {
+  app.get("/api/capabilities/irrigation", auth, async (req, res) => {
+    const enabled = canCreate(req);
+    if (enabled && ownersEnabled) {
+      try { await ready(); }
+      catch { return res.status(503).json({ error: "El servicio de simulaciones no está disponible.", code: "IRRIGATION_MODEL_UNAVAILABLE" }); }
+    }
     res.json({
       contractVersion: descriptor.contractVersion,
       modelVersion: descriptor.modelVersion,
       sourceHash: descriptor.sourceHash,
-      creationEnabled: canCreate(req),
+      creationEnabled: enabled,
       frontendOrigin: origin,
-      ...(canCreate(req) ? { trial: budget.challenge() } : {}),
+      ...(enabled && ownersEnabled ? { creationScope } : {}),
+      ...(enabled && budget ? { trial: budget.challenge() } : {}),
     });
   });
   app.post("/api/fincas/:fincaId/irrigation-simulations", auth, (req, res, next) => {
     if (creationEnabled !== true) return res.status(403).json({ error: "La creación de simulaciones está deshabilitada en staging.", code: "SIMULATION_CREATION_DISABLED" });
     if (!canCreate(req)) return res.status(403).json({ error: "Esta sesión no tiene habilitada la creación de simulaciones.", code: "SIMULATION_CREATION_DISABLED" });
     if (req.get("Origin") !== origin) return res.status(403).json({ error: "La creación requiere el origen académico autorizado.", code: "ORIGIN_NOT_ALLOWED" });
+    // El servicio transaccional identifica la finca con el usuario del JWT.
+    if (ownersEnabled) return next();
     if (String(req.params.fincaId) !== String(creationFarmId) ||
         !budget.consume(req.get("X-Riegar-Trial-Permit"), { userId: req.user.userId, farmId: creationFarmId })) {
       return res.status(403).json({ error: "El ensayo requiere una autorización temporal de un solo uso. No se envió al cálculo.", code: "SIMULATION_CREATION_DISABLED" });

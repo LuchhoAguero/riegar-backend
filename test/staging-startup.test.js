@@ -119,6 +119,23 @@ test("V2 refuses a missing farm, trial ID or signing public key before SQL", () 
   }
 });
 
+test("V2 owner writes require an explicit owner scope and the write flag", () => {
+  const ownerEnv = { ...env, RIEGAR_DEMO_V2_SCOPE: "owners" };
+  assert.equal(readStagingEnvironment(ownerEnv).creationEnabled, false);
+  const armed = { ...ownerEnv, RIEGAR_DEMO_ENABLE_V2: "true" };
+  assert.deepEqual(readStagingEnvironment(armed), {
+    port: 10000, origin: env.CORS_ORIGIN, creationEnabled: true, creationScope: "owners",
+  });
+  for (const value of ["", "*", "all", "Owners", "owners ", true]) {
+    assert.throws(() => readStagingEnvironment({ ...armed, RIEGAR_DEMO_V2_SCOPE: value }),
+      error => error.field === "RIEGAR_DEMO_V2_SCOPE");
+  }
+  for (const field of Object.keys(trialEnvironment(2, 7))) {
+    assert.throws(() => readStagingEnvironment({ ...armed, [field]: trialEnvironment(2, 7)[field] }),
+      error => error.field === field);
+  }
+});
+
 test("real entrypoint reports malformed, escaped-newline and missing-file CA before connecting", () => {
   for (const settings of [
     { DB_SSL_CA_PEM: "synthetic-invalid-CA" },

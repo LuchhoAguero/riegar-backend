@@ -19,7 +19,7 @@ function db(table) {
   const chain = {
     where(value) { filters = value; return chain; }, forShare() { return chain; }, join() { return chain; }, select() { return chain; }, orderBy() { return chain; },
     async first() { return selected()[0]; }, async limit(count) { return selected().slice(0, count); },
-    async insert(snapshot) { state.inserts++; const id = 101; state.rows.push({ id, ...snapshot }); return [id]; },
+    async insert(snapshot) { const id = 101 + state.inserts++; state.rows.push({ id, ...snapshot }); return [id]; },
   };
   return chain;
 }
@@ -35,7 +35,8 @@ async function scenario(policy, check) {
   state.rows = []; state.calls = 0; state.inserts = 0;
   const prior = process.env.JWT_SECRET;
   process.env.JWT_SECRET = secret;
-  const server = createApp({ staging: { origin, ready: async () => {}, log: () => {}, creationEnabled: true, ...trialOptions(2, 7), ...policy } }).listen(0, "127.0.0.1");
+  const server = createApp({ staging: { origin, ready: async () => {}, log: () => {}, creationEnabled: true,
+    ...(policy.creationScope === "owners" ? {} : trialOptions(2, 7)), ...policy } }).listen(0, "127.0.0.1");
   try {
     await once(server, "listening");
     const address = "http://127.0.0.1:" + server.address().port;
@@ -55,6 +56,82 @@ async function scenario(policy, check) {
   }
 }
 const post = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+test("owner policy: two authenticated owners calculate on their own farms and read the saved snapshots", async () => {
+  await scenario({ creationScope: "owners" }, async request => {
+    const owners = [[2, 7], [1, 8]];
+    const snapshots = await Promise.all(owners.map(async ([userId, fincaId]) => {
+      const path = `/api/fincas/${fincaId}/irrigation-simulations`;
+      const declared = await request(capability, userId);
+      assert.equal(declared.status, 200);
+      assert.deepEqual(await declared.json(), {
+        contractVersion: ACTIVE_V2.contractVersion, modelVersion: ACTIVE_V2.modelVersion, sourceHash: ACTIVE_V2.sourceHash,
+        creationEnabled: true, creationScope: "owners", frontendOrigin: origin,
+      });
+      const response = await request(path, userId, post(payload()));
+      assert.equal(response.status, 201);
+      const snapshot = await response.json();
+      assert.equal(snapshot.simulation.fincaId, fincaId);
+      assert.deepEqual(snapshot.input, golden.input);
+      assert.deepEqual(snapshot.output, golden.output);
+      const history = await request(path, userId);
+      assert.equal(history.status, 200);
+      assert.equal((await history.json()).items[0].simulation.id, snapshot.simulation.id);
+      const detail = await request(`${path}/${snapshot.simulation.id}`, userId);
+      assert.equal(detail.status, 200);
+      assert.deepEqual(await detail.json(), snapshot);
+      const other = userId === 1 ? 2 : 1;
+      assert.equal((await request(path, other)).status, 404);
+      assert.equal((await request(`${path}/${snapshot.simulation.id}`, other)).status, 404);
+      assert.equal((await request(path, other, post(payload()))).status, 404);
+      return snapshot.simulation.id;
+    }));
+    assert.equal(new Set(snapshots).size, 2);
+    assert.equal(state.inserts, 2);
+  });
+});
+
+test("owner policy: gate verifies JWT and Origin and delegates payload validation before writing", async () => {
+  await scenario({ creationScope: "owners" }, async request => {
+    assert.equal((await request(capability, undefined)).status, 401);
+    assert.equal((await request(base, undefined, post(payload()))).status, 401);
+    const foreignToken = jwt.sign({ userId: 2 }, "other-offline-key");
+    const forged = post(payload());
+    forged.headers.Authorization = `Bearer ${foreignToken}`;
+    assert.equal((await request(base, undefined, forged)).status, 403);
+    for (const userId of ["2", 0, null, -1, 4294967296]) {
+      assert.equal((await (await request(capability, userId)).json()).creationEnabled, false);
+      assert.equal((await request(base, userId, post(payload()))).status, 403);
+    }
+    for (const Origin of ["", "https://foreign.invalid"]) {
+      const attempt = post(payload());
+      attempt.headers.Origin = Origin;
+      assert.equal((await request(base, 2, attempt)).status, 403);
+    }
+    for (const field of ["userId", "contractVersion", "modelVersion", "sourceHash"]) {
+      assert.equal((await request(base, 2, post({ ...payload(), [field]: "invalid" }))).status, 400);
+    }
+    const invalid = payload();
+    invalid.furrow.furrowCount = -1;
+    assert.equal((await request(base, 2, post(invalid))).status, 400);
+    assert.equal(state.inserts, 0);
+  });
+});
+
+test("owner policy: disabled or conflicting settings close writes, and lost readiness closes capability", async () => {
+  for (const extra of [{ creationEnabled: false }, { creationUserId: 2 }]) {
+    await scenario({ creationScope: "owners", ...extra }, async request => {
+      assert.equal((await (await request(capability, 2)).json()).creationEnabled, false);
+      assert.equal((await request(base, 2, post(payload()))).status, 403);
+      assert.equal(state.calls, 0);
+    });
+  }
+  await scenario({ creationScope: "owners", ready: async () => { throw new Error("offline"); } }, async request => {
+    const response = await request(capability, 2);
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, "IRRIGATION_MODEL_UNAVAILABLE");
+  });
+});
 
 test("trial guard: la cuenta configurada obtiene capacidad y 201 con el motor V2 existente", async () => {
   await scenario({}, async request => {
