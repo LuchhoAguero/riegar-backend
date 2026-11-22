@@ -136,6 +136,26 @@ test("V2 owner writes require an explicit owner scope and the write flag", () =>
   }
 });
 
+test("V2 pilot requires exactly two distinct canonical IDs and rejects mixed scopes", () => {
+  const pilotField = "RIEGAR_DEMO_V2_PILOT_USER_IDS";
+  const pilot = { ...env, RIEGAR_DEMO_V2_SCOPE: "pilot" };
+  assert.equal(readStagingEnvironment(pilot).creationEnabled, false);
+  const armed = { ...pilot, RIEGAR_DEMO_ENABLE_V2: "true" };
+  for (const value of [undefined, "", "2", "2,2", "2,3,4", "02,3", "2, 3", "2,0", "2,4294967296", "*,3", [2, 3]]) {
+    assert.throws(() => readStagingEnvironment({ ...armed, [pilotField]: value }), error => error.field === pilotField);
+  }
+  const configured = { ...armed, [pilotField]: "2,4294967295" };
+  assert.deepEqual(readStagingEnvironment(configured), {
+    port: 10000, origin: env.CORS_ORIGIN, creationEnabled: true, creationScope: "pilot", pilotUserIds: [2, 4294967295],
+  });
+  for (const field of Object.keys(trialEnvironment(2, 7))) {
+    assert.throws(() => readStagingEnvironment({ ...configured, [field]: trialEnvironment(2, 7)[field] }), error => error.field === field);
+  }
+  for (const scope of ["trial", "owners"]) {
+    assert.throws(() => readStagingEnvironment({ ...configured, RIEGAR_DEMO_V2_SCOPE: scope }), error => error.field === pilotField);
+  }
+});
+
 test("real entrypoint reports malformed, escaped-newline and missing-file CA before connecting", () => {
   for (const settings of [
     { DB_SSL_CA_PEM: "synthetic-invalid-CA" },

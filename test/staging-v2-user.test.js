@@ -10,7 +10,7 @@ const { trialOptions, signChallenge } = require("./helpers/staging-trial-fixture
 const secret = "offline-trial-guard-key-not-a-real-secret";
 const origin = "https://riegar-academico.netlify.app";
 const state = { rows: [], calls: 0, inserts: 0 };
-const farms = [{ id: 7, user_id: 2 }, { id: 8, user_id: 1 }];
+const farms = [{ id: 7, user_id: 2 }, { id: 8, user_id: 1 }, { id: 9, user_id: 3 }];
 function db(table) {
   state.calls++;
   let filters = {};
@@ -36,7 +36,7 @@ async function scenario(policy, check) {
   const prior = process.env.JWT_SECRET;
   process.env.JWT_SECRET = secret;
   const server = createApp({ staging: { origin, ready: async () => {}, log: () => {}, creationEnabled: true,
-    ...(policy.creationScope === "owners" ? {} : trialOptions(2, 7)), ...policy } }).listen(0, "127.0.0.1");
+    ...(policy.creationScope === undefined || policy.creationScope === "trial" ? trialOptions(2, 7) : {}), ...policy } }).listen(0, "127.0.0.1");
   try {
     await once(server, "listening");
     const address = "http://127.0.0.1:" + server.address().port;
@@ -89,6 +89,57 @@ test("owner policy: two authenticated owners calculate on their own farms and re
     assert.equal(new Set(snapshots).size, 2);
     assert.equal(state.inserts, 2);
   });
+});
+
+test("pilot policy: two allowed JWT identities and an excluded third owner", async () => {
+  await scenario({ creationScope: "pilot", pilotUserIds: [2, 1] }, async request => {
+    const capabilityFor = async userId => (await request(capability, userId)).json();
+    for (const userId of [2, 1]) {
+      const declared = await capabilityFor(userId);
+      assert.equal(declared.creationEnabled, true);
+      assert.equal(declared.creationScope, "pilot");
+      assert.ok(!Object.hasOwn(declared, "pilotUserIds"));
+    }
+    for (const userId of [3, "2"]) {
+      const declared = await capabilityFor(userId);
+      assert.equal(declared.creationEnabled, false);
+      assert.ok(!Object.hasOwn(declared, "creationScope"));
+    }
+    const thirdFarm = "/api/fincas/9/irrigation-simulations";
+    const calls = state.calls;
+    assert.equal((await request(thirdFarm, 3, post({ ...payload(), userId: 2 }))).status, 403);
+    assert.equal(state.calls, calls);
+    assert.equal((await request(thirdFarm, 3)).status, 200);
+    assert.equal((await request(base, 1, post(payload()))).status, 404);
+    const snapshots = await Promise.all([[base, 2], ["/api/fincas/8/irrigation-simulations", 1]]
+      .map(async ([route, userId]) => {
+        const response = await request(route, userId, post(payload()));
+        assert.equal(response.status, 201);
+        return response.json();
+      }));
+    assert.equal(new Set(snapshots.map(snapshot => snapshot.simulation.id)).size, 2);
+    assert.equal((await request(`${base}/${snapshots[0].simulation.id}`, 3)).status, 404);
+    assert.equal(state.inserts, 2);
+  });
+});
+
+test("pilot policy: invalid, mixed or disabled settings cannot reach SQL", async () => {
+  const invalidPolicies = [
+    { creationScope: "pilot" },
+    { creationScope: "pilot", pilotUserIds: [2, 2] },
+    { creationScope: "pilot", pilotUserIds: [2, "1"] },
+    { creationScope: "pilot", pilotUserIds: [2, 1], creationUserId: 2 },
+    { creationScope: "pilot", pilotUserIds: [2, 1], creationEnabled: false },
+    { creationScope: "owners", pilotUserIds: [2, 1] },
+    { creationScope: "trial", pilotUserIds: [2, 1] },
+  ];
+  for (const policy of invalidPolicies) {
+    await scenario(policy, async request => {
+      assert.equal((await (await request(capability, 2)).json()).creationEnabled, false);
+      assert.equal((await request(base, 2, post(payload()))).status, 403);
+      assert.equal(state.calls, 0);
+    });
+  }
 });
 
 test("owner policy: gate verifies JWT and Origin and delegates payload validation before writing", async () => {

@@ -9,19 +9,25 @@ const auth = require("./middleware/auth.middleware");
 const { createIrrigationSimulationRouter } = require("./routes/irrigation-simulations.router");
 const { ACTIVE_DESCRIPTOR, ACTIVE_V2 } = require("./services/irrigation-simulations.versions");
 const { createTrialBudget } = require("./staging-trial-budget");
+const { validOwnerId, validPilotUserIds } = require("./staging-pilot");
 
-function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationScope = "trial", creationUserId, creationFarmId, trialId, trialPublicKey }, descriptor) {
-  const ownersEnabled = creationEnabled === true && creationScope === "owners" &&
+function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationScope = "trial",
+  creationUserId, creationFarmId, trialId, trialPublicKey, pilotUserIds }, descriptor) {
+  const ownerPolicyEnabled = creationEnabled === true &&
     [creationUserId, creationFarmId, trialId, trialPublicKey].every(value => value === undefined);
+  const ownersEnabled = ownerPolicyEnabled && creationScope === "owners" && pilotUserIds === undefined;
+  const pilotIds = ownerPolicyEnabled && creationScope === "pilot" && validPilotUserIds(pilotUserIds)
+    ? new Set(pilotUserIds)
+    : new Set();
   let budget;
-  if (creationEnabled === true && creationScope === "trial") {
+  if (creationEnabled === true && creationScope === "trial" && pilotUserIds === undefined) {
     try { budget = createTrialBudget({ trialId, userId: creationUserId, farmId: creationFarmId, publicKey: trialPublicKey }); }
     catch { budget = null; }
   }
   const canCreate = req => {
     const userId = req.user?.userId;
-    if (!Number.isInteger(userId) || userId < 1 || userId > 4294967295) return false;
-    return ownersEnabled || (userId === creationUserId && budget?.available() === true);
+    if (!validOwnerId(userId)) return false;
+    return ownersEnabled || pilotIds.has(userId) || (userId === creationUserId && budget?.available() === true);
   };
   app.disable("x-powered-by");
   app.use((req, res, next) => {
@@ -50,7 +56,7 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
   });
   app.get("/api/capabilities/irrigation", auth, async (req, res) => {
     const enabled = canCreate(req);
-    if (enabled && ownersEnabled) {
+    if (enabled && !budget) {
       try { await ready(); }
       catch { return res.status(503).json({ error: "El servicio de simulaciones no está disponible.", code: "IRRIGATION_MODEL_UNAVAILABLE" }); }
     }
@@ -60,7 +66,7 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
       sourceHash: descriptor.sourceHash,
       creationEnabled: enabled,
       frontendOrigin: origin,
-      ...(enabled && ownersEnabled ? { creationScope } : {}),
+      ...(enabled && !budget ? { creationScope } : {}),
       ...(enabled && budget ? { trial: budget.challenge() } : {}),
     });
   });
@@ -69,7 +75,7 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
     if (!canCreate(req)) return res.status(403).json({ error: "Esta sesión no tiene habilitada la creación de simulaciones.", code: "SIMULATION_CREATION_DISABLED" });
     if (req.get("Origin") !== origin) return res.status(403).json({ error: "La creación requiere el origen académico autorizado.", code: "ORIGIN_NOT_ALLOWED" });
     // El servicio transaccional identifica la finca con el usuario del JWT.
-    if (ownersEnabled) return next();
+    if (!budget) return next();
     if (String(req.params.fincaId) !== String(creationFarmId) ||
         !budget.consume(req.get("X-Riegar-Trial-Permit"), { userId: req.user.userId, farmId: creationFarmId })) {
       return res.status(403).json({ error: "El ensayo requiere una autorización temporal de un solo uso. No se envió al cálculo.", code: "SIMULATION_CREATION_DISABLED" });

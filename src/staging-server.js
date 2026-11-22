@@ -2,6 +2,7 @@ const http = require("node:http");
 const { isIP } = require("node:net");
 const { validateDatabaseConfig } = require("./config/database");
 const { validPublicKey } = require("./staging-trial-budget");
+const { validPilotUserIds } = require("./staging-pilot");
 
 const STARTUP_ERROR_CATEGORIES = Object.freeze({
   STAGING_ENVIRONMENT_INVALID: "environment",
@@ -33,6 +34,7 @@ const ENVIRONMENT_FIELDS = new Set([
   "DB_PORT", "DB_PASSWORD", "DB_SSL", "DB_SSL_VERIFY_IDENTITY", "NODE_TLS_REJECT_UNAUTHORIZED",
   "DB_SSL_CA_PEM", "DB_SSL_CA_PATH", "JWT_SECRET", "CORS_ORIGIN", "PORT", "EMAIL_USER", "EMAIL_PASS",
   "RIEGAR_DEMO_ENABLE_V2", "RIEGAR_DEMO_V2_SCOPE", "RIEGAR_DEMO_V2_USER_ID", "RIEGAR_DEMO_V2_FARM_ID", "RIEGAR_DEMO_V2_TRIAL_ID", "RIEGAR_DEMO_V2_PUBLIC_KEY",
+  "RIEGAR_DEMO_V2_PILOT_USER_IDS",
 ]);
 
 function startupFailure(error, stage) {
@@ -84,9 +86,19 @@ function readStagingEnvironment(env) {
     ["false", "true"].includes(env.RIEGAR_DEMO_ENABLE_V2), "RIEGAR_DEMO_ENABLE_V2");
   const creationEnabled = env.RIEGAR_DEMO_ENABLE_V2 === "true";
   const creationScope = env.RIEGAR_DEMO_V2_SCOPE ?? "trial";
-  requireValue(creationScope === "trial" || creationScope === "owners", "RIEGAR_DEMO_V2_SCOPE");
+  requireValue(["trial", "pilot", "owners"].includes(creationScope), "RIEGAR_DEMO_V2_SCOPE");
   const trialEnabled = creationEnabled && creationScope === "trial";
-  if (creationEnabled && creationScope === "owners") {
+  const pilotField = "RIEGAR_DEMO_V2_PILOT_USER_IDS";
+  const rawPilotIds = env[pilotField];
+  let pilotUserIds;
+  if (creationScope === "pilot" && (creationEnabled || rawPilotIds !== undefined)) {
+    requireValue(typeof rawPilotIds === "string" && /^[1-9]\d{0,9},[1-9]\d{0,9}$/.test(rawPilotIds), pilotField);
+    pilotUserIds = rawPilotIds.split(",").map(Number);
+    requireValue(validPilotUserIds(pilotUserIds), pilotField);
+  } else {
+    requireValue(rawPilotIds === undefined, pilotField);
+  }
+  if (creationScope === "pilot" || (creationEnabled && creationScope === "owners")) {
     for (const field of ["RIEGAR_DEMO_V2_USER_ID", "RIEGAR_DEMO_V2_FARM_ID", "RIEGAR_DEMO_V2_TRIAL_ID", "RIEGAR_DEMO_V2_PUBLIC_KEY"]) {
       requireValue(env[field] === undefined, field);
     }
@@ -102,7 +114,8 @@ function readStagingEnvironment(env) {
     requireValue(validPublicKey(env.RIEGAR_DEMO_V2_PUBLIC_KEY), "RIEGAR_DEMO_V2_PUBLIC_KEY");
   }
   return { port: Number(env.PORT), origin: env.CORS_ORIGIN, creationEnabled,
-    ...(creationScope === "owners" ? { creationScope } : {}),
+    ...(creationScope !== "trial" ? { creationScope } : {}),
+    ...(pilotUserIds ? { pilotUserIds } : {}),
     ...(creationScope === "trial" && creationUserId !== undefined ? { creationUserId: Number(creationUserId) } : {}),
     ...(trialEnabled ? { creationFarmId: Number(env.RIEGAR_DEMO_V2_FARM_ID), trialId: env.RIEGAR_DEMO_V2_TRIAL_ID, trialPublicKey: env.RIEGAR_DEMO_V2_PUBLIC_KEY } : {}) };
 }
