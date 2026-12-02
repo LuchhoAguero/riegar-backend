@@ -11,6 +11,15 @@ async function insertSnapshot(trx, snapshot) {
     model_metadata: JSON.stringify(snapshot.model_metadata), diagnostics: JSON.stringify(snapshot.diagnostics) });
   return id;
 }
+async function reservePilotSave(trx, userId) {
+  try {
+    await trx("irrigation_pilot_saves").insert({ user_id: userId });
+    return true;
+  } catch (error) {
+    if (error.code === "ER_DUP_ENTRY") return false;
+    throw error;
+  }
+}
 function findOwnedFarm(db, userId, fincaId, lock = false) {
   const query = db("fincas").where({ id: fincaId, user_id: userId });
   if (lock) query.forShare();
@@ -33,4 +42,4 @@ function findSnapshot(db, { userId, fincaId, simulationId }) {
   return db("irrigation_simulations as s").join("fincas as f", "s.finca_id", "f.id")
     .where({ "s.id": simulationId, "s.finca_id": fincaId, "f.user_id": userId }).select("s.*").first();
 }
-module.exports = { insertSnapshot, findOwnedFarm, listSnapshots, listVersionedSnapshots, findSnapshot, HISTORY_COLUMNS, VERSIONED_HISTORY_COLUMNS };
+module.exports = { insertSnapshot, reservePilotSave, findOwnedFarm, listSnapshots, listVersionedSnapshots, findSnapshot, HISTORY_COLUMNS, VERSIONED_HISTORY_COLUMNS };

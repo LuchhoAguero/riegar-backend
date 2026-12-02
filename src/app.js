@@ -118,7 +118,9 @@ function createApp({ staging } = {}) {
   app.use(calculosRoutes);
   if (!staging) app.use(contactRoutes);
   app.use(descriptor === ACTIVE_V2
-    ? createIrrigationSimulationRouter(require("./config/knex"), { descriptor })
+    ? createIrrigationSimulationRouter(require("./config/knex"), {
+      descriptor, limitPilotSave: staging.creationScope === "pilot",
+    })
     : irrigationSimulationRoutes);
 
   app.use((error, req, res, next) => {

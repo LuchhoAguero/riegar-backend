@@ -6,9 +6,9 @@ const { HttpInputError, routeId, knownFields, postInput, historyQuery, encodeCur
 const { ACTIVE_DESCRIPTOR, resolveActiveDescriptor } = require("../services/irrigation-simulations.versions");
 
 // One captured descriptor governs HTTP fields, calculator and writer. No client selector.
-function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now } = {}) {
+function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now, limitPilotSave } = {}) {
   const active = resolveActiveDescriptor(descriptor);
-  const service = createIrrigationSimulationService(knex, { descriptor: active, calculate, now });
+  const service = createIrrigationSimulationService(knex, { descriptor: active, calculate, now, limitPilotSave });
   const router = express.Router();
   const base = "/api/fincas/:fincaId/irrigation-simulations";
   const INPUT_CODES = new Set(["INVALID_SHAPE", "UNKNOWN_FIELD", "MISSING_FIELD", "INVALID_TYPE", "NON_FINITE_NUMBER", "OUT_OF_RANGE", "INVALID_RELATIONSHIP"]);
@@ -17,6 +17,9 @@ function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR
   function sendResult(res, result, status) {
     if (result.kind === "FARM_NOT_FOUND" || result.kind === "SIMULATION_NOT_FOUND") {
       return res.status(404).json({ error: "Recurso no encontrado o no tienes permiso.", code: "RESOURCE_NOT_FOUND" });
+    }
+    if (result.kind === "PILOT_ALREADY_SAVED") {
+      return res.status(409).json({ error: "Ya guardaste una simulación en el piloto.", code: "PILOT_ALREADY_SAVED" });
     }
     if (result.kind === "MODEL_ERROR") {
       if (!Array.isArray(result.errors) || !result.errors.length) throw new Error("Resultado de modelo inválido.");

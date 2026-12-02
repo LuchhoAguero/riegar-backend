@@ -3,6 +3,7 @@ const { isIP } = require("node:net");
 const { validateDatabaseConfig } = require("./config/database");
 const { validPublicKey } = require("./staging-trial-budget");
 const { validPilotUserIds } = require("./staging-pilot");
+const { databaseReady } = require("./staging-sql-evidence");
 
 const STARTUP_ERROR_CATEGORIES = Object.freeze({
   STAGING_ENVIRONMENT_INVALID: "environment",
@@ -34,7 +35,7 @@ const ENVIRONMENT_FIELDS = new Set([
   "DB_PORT", "DB_PASSWORD", "DB_SSL", "DB_SSL_VERIFY_IDENTITY", "NODE_TLS_REJECT_UNAUTHORIZED",
   "DB_SSL_CA_PEM", "DB_SSL_CA_PATH", "JWT_SECRET", "CORS_ORIGIN", "PORT", "EMAIL_USER", "EMAIL_PASS",
   "RIEGAR_DEMO_ENABLE_V2", "RIEGAR_DEMO_V2_SCOPE", "RIEGAR_DEMO_V2_USER_ID", "RIEGAR_DEMO_V2_FARM_ID", "RIEGAR_DEMO_V2_TRIAL_ID", "RIEGAR_DEMO_V2_PUBLIC_KEY",
-  "RIEGAR_DEMO_V2_PILOT_USER_IDS",
+  "RIEGAR_DEMO_V2_PILOT_USER_IDS", "RIEGAR_STAGING_DB_UUID_SHA256",
 ]);
 
 function startupFailure(error, stage) {
@@ -73,6 +74,8 @@ function readStagingEnvironment(env) {
   requireValue(/^\d+$/.test(env.DB_PORT || "") && Number(env.DB_PORT) >= 1 &&
     Number(env.DB_PORT) <= 65535, "DB_PORT");
   requireValue(Boolean(env.DB_PASSWORD), "DB_PASSWORD");
+  requireValue(env.RIEGAR_STAGING_DB_UUID_SHA256 === undefined ||
+    /^[a-f0-9]{64}$/.test(env.RIEGAR_STAGING_DB_UUID_SHA256), "RIEGAR_STAGING_DB_UUID_SHA256");
   requireValue(env.DB_SSL === "true", "DB_SSL");
   requireValue(env.DB_SSL_VERIFY_IDENTITY === "true", "DB_SSL_VERIFY_IDENTITY");
   requireValue(env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", "NODE_TLS_REJECT_UNAUTHORIZED");
@@ -120,23 +123,6 @@ function readStagingEnvironment(env) {
     ...(trialEnabled ? { creationFarmId: Number(env.RIEGAR_DEMO_V2_FARM_ID), trialId: env.RIEGAR_DEMO_V2_TRIAL_ID, trialPublicKey: env.RIEGAR_DEMO_V2_PUBLIC_KEY } : {}) };
 }
 
-async function databaseReady(db) {
-  const connection = await db.client.acquireConnection();
-  try {
-    const [[identity]] = await db.raw("SELECT DATABASE() AS name, CURRENT_USER() AS account").connection(connection).timeout(4000);
-    const [[cipher]] = await db.raw("SHOW SESSION STATUS LIKE 'Ssl_cipher'").connection(connection).timeout(4000);
-    if (identity?.name !== "riegar_academic_staging" ||
-      !identity.account?.startsWith("riegar_staging_runtime@")) {
-      throw Object.assign(new Error("SQL readiness failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
-    }
-    if (!cipher?.Value) {
-      throw Object.assign(new Error("SQL readiness failed"), { code: "STAGING_SQL_TLS_MISSING" });
-    }
-  } finally {
-    await db.client.releaseConnection(connection);
-  }
-}
-
 function createStagingServer({ app, destroyDatabase, log = entry => console.log(JSON.stringify(entry)) }) {
   const server = http.createServer(app);
   let closing;
@@ -171,7 +157,18 @@ async function main() {
     stage = "database_pool";
     db = require("./config/knex");
     stage = "database_preflight";
-    await databaseReady(db);
+    const ownersEnabled = settings.creationEnabled && settings.creationScope === "owners";
+    const evidence = await databaseReady(db, {
+      audit: true,
+      grantPhase: ownersEnabled ? "owners" : "after",
+      expectedHost: process.env.RIEGAR_STAGING_DB_HOST,
+      expectedPort: Number(process.env.DB_PORT),
+      expectedUuidHash: process.env.RIEGAR_STAGING_DB_UUID_SHA256,
+    });
+    console.log(JSON.stringify({ event: "staging_sql_evidence", ...evidence }));
+    if (ownersEnabled && Object.entries(evidence).some(([key, value]) => key !== "tlsVersion" && value !== true)) {
+      throw Object.assign(new Error("Owners SQL preflight failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
+    }
     stage = "application";
     const { createApp } = require("./app");
     const log = event => console.log(JSON.stringify(event));

@@ -10,6 +10,7 @@ const { trialOptions, signChallenge } = require("./helpers/staging-trial-fixture
 const secret = "offline-trial-guard-key-not-a-real-secret";
 const origin = "https://riegar-academico.netlify.app";
 const state = { rows: [], calls: 0, inserts: 0 };
+const pilotSaves = new Set();
 const farms = [{ id: 7, user_id: 2 }, { id: 8, user_id: 1 }, { id: 9, user_id: 3 }];
 function db(table) {
   state.calls++;
@@ -19,7 +20,13 @@ function db(table) {
   const chain = {
     where(value) { filters = value; return chain; }, forShare() { return chain; }, join() { return chain; }, select() { return chain; }, orderBy() { return chain; },
     async first() { return selected()[0]; }, async limit(count) { return selected().slice(0, count); },
-    async insert(snapshot) { const id = 101 + state.inserts++; state.rows.push({ id, ...snapshot }); return [id]; },
+    async insert(snapshot) {
+      if (table === "irrigation_pilot_saves") {
+        if (pilotSaves.has(snapshot.user_id)) throw Object.assign(new Error("duplicate"), { code: "ER_DUP_ENTRY" });
+        pilotSaves.add(snapshot.user_id);
+        return [snapshot.user_id];
+      }
+      const id = 101 + state.inserts++; state.rows.push({ id, ...snapshot }); return [id]; },
   };
   return chain;
 }
@@ -32,7 +39,7 @@ const capability = "/api/capabilities/irrigation";
 const payload = () => ({ ...structuredClone(golden.input), name: "Ensayo offline autorizado" });
 
 async function scenario(policy, check) {
-  state.rows = []; state.calls = 0; state.inserts = 0;
+  state.rows = []; state.calls = 0; state.inserts = 0; pilotSaves.clear();
   const prior = process.env.JWT_SECRET;
   process.env.JWT_SECRET = secret;
   const server = createApp({ staging: { origin, ready: async () => {}, log: () => {}, creationEnabled: true,
@@ -84,10 +91,15 @@ test("owner policy: two authenticated owners calculate on their own farms and re
       assert.equal((await request(path, other)).status, 404);
       assert.equal((await request(`${path}/${snapshot.simulation.id}`, other)).status, 404);
       assert.equal((await request(path, other, post(payload()))).status, 404);
+      const again = await request(path, userId, post(payload()));
+      assert.equal(again.status, 201);
+      assert.notEqual((await again.json()).simulation.id, snapshot.simulation.id);
+      const historyAfterSave = await request(path, userId);
+      assert.equal((await historyAfterSave.json()).items.length, 2);
       return snapshot.simulation.id;
     }));
     assert.equal(new Set(snapshots).size, 2);
-    assert.equal(state.inserts, 2);
+    assert.equal(state.inserts, 4);
   });
 });
 
@@ -118,6 +130,10 @@ test("pilot policy: two allowed JWT identities and an excluded third owner", asy
         return response.json();
       }));
     assert.equal(new Set(snapshots.map(snapshot => snapshot.simulation.id)).size, 2);
+    const retry = await request(base, 2, post(payload()));
+    assert.equal(retry.status, 409);
+    assert.equal((await retry.json()).code, "PILOT_ALREADY_SAVED");
+    assert.equal(pilotSaves.size, 2);
     assert.equal((await request(`${base}/${snapshots[0].simulation.id}`, 3)).status, 404);
     assert.equal(state.inserts, 2);
   });

@@ -4,7 +4,7 @@ const { validId, normalizeName, validatePagination } = require("./irrigation-sim
 const { mapCalculationToSnapshotVersioned, mapStoredDetailVersioned, mapHistorySummaryVersioned } = require("./irrigation-simulations.versioned-mapper");
 
 // Explicit dependency, no framework or import of live DB configuration.
-function createIrrigationSimulationService(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now = () => new Date() } = {}) {
+function createIrrigationSimulationService(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now = () => new Date(), limitPilotSave = false } = {}) {
   const active = resolveActiveDescriptor(descriptor);
   const runCalculation = calculate ?? active.calculate;
   async function create({ userId, fincaId, name, canonicalInput }) {
@@ -16,6 +16,9 @@ function createIrrigationSimulationService(knex, { descriptor = ACTIVE_DESCRIPTO
       const result = runCalculation(canonicalInput);
       if (!result.ok) return { kind: "MODEL_ERROR", errors: result.errors };
       const snapshot = mapCalculationToSnapshotVersioned({ fincaId, name: normalizedName, calculationResult: result, createdAt: now() }, { descriptor: active });
+      if (limitPilotSave && !await persistence.reservePilotSave(trx, userId)) {
+        return { kind: "PILOT_ALREADY_SAVED" };
+      }
       const id = await persistence.insertSnapshot(trx, snapshot);
       const row = await persistence.findSnapshot(trx, { userId, fincaId, simulationId: id });
       if (!row) throw new Error("Snapshot insertado no recuperable dentro de la transacción.");
