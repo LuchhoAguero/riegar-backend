@@ -1,18 +1,22 @@
 const express = require("express");
 const cors = require("cors");
 const authRoutes = require("./routes/auth.routes");
+const { createEmailVerificationRouter } = require("./routes/email-verification.routes");
+const { createPasswordRecoveryRouter } = require("./routes/password-recovery.routes");
+const { createAccountMailer, readRegistrationEmailConfig } = require("./services/registration-email.service");
 const fincasRoutes = require("./routes/fincas.routes");
 const calculosRoutes = require("./routes/calculos.routes");
 const contactRoutes = require("./routes/contact.routes");
 const irrigationSimulationRoutes = require("./routes/irrigation-simulations.routes");
 const auth = require("./middleware/auth.middleware");
 const { createIrrigationSimulationRouter } = require("./routes/irrigation-simulations.router");
+const { createFarmManagementRouter } = require("./routes/farm-management.routes");
 const { ACTIVE_DESCRIPTOR, ACTIVE_V2 } = require("./services/irrigation-simulations.versions");
 const { createTrialBudget } = require("./staging-trial-budget");
 const { validOwnerId, validPilotUserIds } = require("./staging-pilot");
 
 function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationScope = "trial",
-  creationUserId, creationFarmId, trialId, trialPublicKey, pilotUserIds }, descriptor) {
+  creationUserId, creationFarmId, trialId, trialPublicKey, pilotUserIds, fieldSync, farmManagement }, descriptor) {
   const ownerPolicyEnabled = creationEnabled === true &&
     [creationUserId, creationFarmId, trialId, trialPublicKey].every(value => value === undefined);
   const ownersEnabled = ownerPolicyEnabled && creationScope === "owners" && pilotUserIds === undefined;
@@ -67,6 +71,9 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
       creationEnabled: enabled,
       frontendOrigin: origin,
       ...(enabled && !budget ? { creationScope } : {}),
+      ...(enabled && ownersEnabled ? { irrigationDate: true } : {}),
+      ...(enabled && ownersEnabled && farmManagement ? { wateringLink: true } : {}),
+      ...(enabled && ownersEnabled && fieldSync === true ? { fieldSync: true, fieldIrrigatedAt: true } : {}),
       ...(enabled && budget ? { trial: budget.challenge() } : {}),
     });
   });
@@ -101,6 +108,7 @@ function installDefaultCors(app) {
 
 function createApp({ staging } = {}) {
   const app = express();
+  const farmManagement = staging?.farmManagement === true;
   const descriptor = staging?.creationEnabled === true ? ACTIVE_V2 : ACTIVE_DESCRIPTOR;
   if (staging) installStagingRoutes(app, staging, descriptor);
   else installDefaultCors(app);
@@ -113,18 +121,38 @@ function createApp({ staging } = {}) {
     res.status(200).json({ status: "ok" });
   });
 
+  const registrationEmail = readRegistrationEmailConfig(process.env);
+  app.get("/api/capabilities/account", (req, res) => {
+    res.set("Cache-Control", "no-store").json({ passwordRecovery: Boolean(registrationEmail), ...(farmManagement && { farmManagement }) });
+  });
+  if (registrationEmail) {
+    const db = require("./config/knex");
+    const mail = createAccountMailer(registrationEmail);
+    app.use(createEmailVerificationRouter(db, mail.sendRegistrationEmail));
+    app.use(createPasswordRecoveryRouter(db, mail));
+  } else {
+    app.post(["/api/forgot-password", "/api/reset-password"], (req, res) => {
+      res.status(404).json({ error: "La recuperación de contraseña todavía no está disponible." });
+    });
+  }
   app.use(authRoutes);
   app.use(fincasRoutes);
+  if (farmManagement) app.use("/api/fincas/:fincaId/gestion", createFarmManagementRouter(require("./config/knex"), {
+    origin: staging.origin, weatherEnabled: staging.weatherEnabled === true,
+  }));
   app.use(calculosRoutes);
   if (!staging) app.use(contactRoutes);
   app.use(descriptor === ACTIVE_V2
     ? createIrrigationSimulationRouter(require("./config/knex"), {
       descriptor, limitPilotSave: staging.creationScope === "pilot",
+      fieldSync: staging.creationScope === "owners" && staging.fieldSync === true,
+      irrigationDate: staging.creationScope === "owners",
+      wateringLink: farmManagement && staging.creationScope === "owners",
     })
     : irrigationSimulationRoutes);
 
   app.use((error, req, res, next) => {
-    if (error.type === "entity.too.large" && /^\/api\/fincas\/[^/]+\/irrigation-simulations(?:\/|$)/.test(req.path)) {
+    if (error.type === "entity.too.large" && /^\/api\/fincas\/[^/]+\/(?:irrigation-simulations|gestion)(?:\/|$)/.test(req.path)) {
       return res.status(413).json({ error: "El cuerpo de la solicitud excede el límite permitido.", code: "PAYLOAD_TOO_LARGE" });
     }
     if (error.type === "entity.parse.failed" && error.status === 400) {

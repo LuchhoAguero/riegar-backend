@@ -4,6 +4,7 @@ const { validateDatabaseConfig } = require("./config/database");
 const { validPublicKey } = require("./staging-trial-budget");
 const { validPilotUserIds } = require("./staging-pilot");
 const { databaseReady } = require("./staging-sql-evidence");
+const { readRegistrationEmailConfig } = require("./services/registration-email.service");
 
 const STARTUP_ERROR_CATEGORIES = Object.freeze({
   STAGING_ENVIRONMENT_INVALID: "environment",
@@ -152,6 +153,8 @@ async function main() {
   let db;
   try {
     const settings = readStagingEnvironment(process.env);
+    const verificationEnabled = Boolean(readRegistrationEmailConfig(process.env));
+    const farmManagement = process.env.RIEGAR_FARM_MANAGEMENT_ENABLED === "true";
     stage = "database_configuration";
     validateDatabaseConfig();
     stage = "database_pool";
@@ -161,18 +164,27 @@ async function main() {
     const evidence = await databaseReady(db, {
       audit: true,
       grantPhase: ownersEnabled ? "owners" : "after",
+      verificationEnabled,
+      farmManagement,
       expectedHost: process.env.RIEGAR_STAGING_DB_HOST,
       expectedPort: Number(process.env.DB_PORT),
       expectedUuidHash: process.env.RIEGAR_STAGING_DB_UUID_SHA256,
     });
     console.log(JSON.stringify({ event: "staging_sql_evidence", ...evidence }));
-    if (ownersEnabled && Object.entries(evidence).some(([key, value]) => key !== "tlsVersion" && value !== true)) {
-      throw Object.assign(new Error("Owners SQL preflight failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
+    if ((ownersEnabled || farmManagement) && Object.entries(evidence).some(([key, value]) => key !== "tlsVersion" && value !== true)) {
+      throw Object.assign(new Error("SQL preflight failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
+    }
+    if (verificationEnabled && !evidence.runtimeGrantsRestricted) {
+      throw Object.assign(new Error("Verification SQL preflight failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
     }
     stage = "application";
     const { createApp } = require("./app");
     const log = event => console.log(JSON.stringify(event));
-    const app = createApp({ staging: { ...settings, ready: () => databaseReady(db), log } });
+    const app = createApp({ staging: {
+      ...settings, fieldSync: process.env.RIEGAR_FIELD_SYNC_ENABLED === "true", farmManagement,
+      weatherEnabled: process.env.RIEGAR_OPEN_METEO_ENABLED === "true",
+      ready: () => databaseReady(db, { verificationEnabled, farmManagement }), log,
+    } });
     const { server, close } = createStagingServer({ app, destroyDatabase: () => db.destroy(), log });
     server.once("error", () => {
       console.error(JSON.stringify({ event: "staging_listener_failed" }));

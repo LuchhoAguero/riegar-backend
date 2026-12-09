@@ -6,7 +6,7 @@ const { HttpInputError, routeId, knownFields, postInput, historyQuery, encodeCur
 const { ACTIVE_DESCRIPTOR, resolveActiveDescriptor } = require("../services/irrigation-simulations.versions");
 
 // One captured descriptor governs HTTP fields, calculator and writer. No client selector.
-function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now, limitPilotSave } = {}) {
+function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR, calculate, now, limitPilotSave, fieldSync = false, irrigationDate = false, wateringLink = false } = {}) {
   const active = resolveActiveDescriptor(descriptor);
   const service = createIrrigationSimulationService(knex, { descriptor: active, calculate, now, limitPilotSave });
   const router = express.Router();
@@ -20,6 +20,9 @@ function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR
     }
     if (result.kind === "PILOT_ALREADY_SAVED") {
       return res.status(409).json({ error: "Ya guardaste una simulación en el piloto.", code: "PILOT_ALREADY_SAVED" });
+    }
+    if (result.kind === "FIELD_RECORD_CONFLICT") {
+      return res.status(409).json({ error: "Este registro de campo ya está vinculado a otros datos.", code: "FIELD_RECORD_CONFLICT" });
     }
     if (result.kind === "MODEL_ERROR") {
       if (!Array.isArray(result.errors) || !result.errors.length) throw new Error("Resultado de modelo inválido.");
@@ -48,7 +51,11 @@ function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR
       const fincaId = routeId(req.params.fincaId, "fincaId");
       knownFields(req.query, [], "query");
       if (!req.is("application/json")) return res.status(415).json({ error: "Se requiere Content-Type application/json.", code: "INVALID_CONTENT_TYPE" });
-      const body = postInput(req.body, active);
+      const body = postInput(req.body, active, {
+        fieldSync: fieldSync && !limitPilotSave,
+        irrigationDate: irrigationDate && !limitPilotSave,
+        wateringLink: wateringLink && !limitPilotSave,
+      });
       return sendResult(res, await service.create({ userId: req.user.userId, fincaId, ...body }), 201);
     } catch (error) { return failure(res, error); }
   });
@@ -58,6 +65,22 @@ function createIrrigationSimulationRouter(knex, { descriptor = ACTIVE_DESCRIPTOR
       const result = await service.history({ userId: req.user.userId, fincaId, ...historyQuery(req.query) });
       if (result.kind !== "SUCCESS") return sendResult(res, result, 200);
       return res.json({ items: result.items, pagination: { ...result.pagination, nextCursor: encodeCursor(result.pagination.nextCursor) } });
+    } catch (error) { return failure(res, error); }
+  });
+  router.get("/api/irrigation-simulations/recent", auth, async (req, res) => {
+    try {
+      knownFields(req.query, [], "query");
+      const items = await service.recent(req.user.userId);
+      return res.set("Cache-Control", "private, no-store").json({ items });
+    } catch (error) { return failure(res, error); }
+  });
+  router.get(`${base}/overview`, auth, async (req, res) => {
+    try {
+      const fincaId = routeId(req.params.fincaId, "fincaId");
+      knownFields(req.query, [], "query");
+      const result = await service.overview({ userId: req.user.userId, fincaId });
+      if (result.kind !== "SUCCESS") return sendResult(res, result, 200);
+      return res.set("Cache-Control", "private, no-store").json(result.overview);
     } catch (error) { return failure(res, error); }
   });
   router.get(`${base}/:simulationId`, auth, async (req, res) => {

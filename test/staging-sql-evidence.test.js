@@ -30,6 +30,9 @@ function pool(grant, options = {}) {
       return { timeout: async ms => {
         assert.equal(ms, 4000);
         trace.push(sql.split(" ").slice(0, 2).join(" "));
+        if (options.missingFarmLocality && sql.includes("localidad_finca FROM fincas")) {
+          throw Object.assign(new Error("Columna de localidad pendiente"), { code: "ER_BAD_FIELD_ERROR" });
+        }
         if (sql.startsWith("SELECT")) return [[{ name: "riegar_academic_staging", account: "riegar_staging_runtime@private", roles: options.roles ?? "NONE", uuid: "historical-id", version: "8.4.11" }]];
         if (sql.startsWith("SHOW SESSION")) return [[
           { Variable_name: "Ssl_cipher", Value: options.cipher ?? "private-cipher" },
@@ -67,6 +70,12 @@ test("SQL evidence rejects excess grants and reports incomplete TLS or missing i
   }
   const { db, trace } = pool("", { cipher: "" });
   await assert.rejects(databaseReady(db, { audit: true }), { code: "STAGING_SQL_TLS_MISSING" });
+  assert.equal(trace.at(-1), "release");
+});
+
+test("farm management readiness rejects a database without the farm locality migration", async () => {
+  const { db, trace } = pool("", { missingFarmLocality: true });
+  await assert.rejects(databaseReady(db, { farmManagement: true }), { code: "ER_BAD_FIELD_ERROR" });
   assert.equal(trace.at(-1), "release");
 });
 

@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const knex = require("knex");
 const original = require("../db/migrations/20261012000000_create_irrigation_simulations");
 const extension = require("../db/migrations/20261014000000_extend_irrigation_simulations_v2");
+const fieldDateMigration = require("../db/migrations/20261207000002_add_irrigated_at_to_field_records");
 const golden = require("./fixtures/irrigation-v2-golden");
 const { ACTIVE_V2 } = require("../src/services/irrigation-simulations.versions");
 const facade = require("../src/services/irrigation-simulations.versioned-mapper");
@@ -51,23 +52,26 @@ test("D5: actual compiled schema columns equal V2 INSERT names; independent gold
     const read = facade.mapStoredDetailVersioned({ id: 1, ...written });
     assert.deepEqual(read.input, golden.input); assert.deepEqual(read.output, golden.output);
     assert.deepEqual(read.metadata, golden.metadata);
-    assert.ok(VERSIONED_HISTORY_COLUMNS.every((c) => allColumns.includes(c)));
+    const fieldDateSQL = fieldDateMigration.up(compiler).toSQL().map(statement => statement.sql).join("\n");
+    assert.match(fieldDateSQL, /add `field_irrigated_at` datetime\(3\) null/);
+    assert.ok(VERSIONED_HISTORY_COLUMNS.every(column => allColumns.includes(column) || fieldDateSQL.includes(`\`${column}\``)));
   } finally { await compiler.destroy(); }
 });
 
 test("D5: exact HISTORY projection supports dispatch and summary with no hidden full-row dependency", () => {
   assert.deepEqual([...VERSIONED_HISTORY_COLUMNS].sort(), ["id", "finca_id", "name", "created_at", "model_version",
     "contract_version", "source_hash", "target_depth_mm", "applied_volume_l", "application_efficiency_pct",
-    "diagnostics", "furrow_count", "total_applied_volume_l", "model_metadata"].sort());
+    "diagnostics", "furrow_count", "total_applied_volume_l", "model_metadata", "field_irrigated_at"].sort());
   const row = { id: 1, finca_id: 7, name: null, created_at: new Date("2026-10-21T12:00:00.000Z"),
     model_version: golden.modelVersion, contract_version: golden.contractVersion, source_hash: golden.sourceHash,
     target_depth_mm: 70, applied_volume_l: 6480, application_efficiency_pct: 56.8104792758832,
     diagnostics: golden.output.diagnostics.items, furrow_count: "18", total_applied_volume_l: 116640,
-    model_metadata: golden.metadata };
+    model_metadata: golden.metadata, field_irrigated_at: new Date("2026-10-20T12:00:00.000Z") };
   const summary = facade.mapHistorySummaryVersioned(row);
   assert.deepEqual(Object.keys(summary).sort(), ["simulation", "model", "summary"].sort());
   assert.deepEqual(Object.keys(summary.summary).sort(), ["targetDepthMm", "appliedVolumeL", "applicationEfficiencyPct",
     "diagnostics", "furrowCount", "totalAppliedVolumeL"].sort());
   assert.equal(summary.summary.furrowCount, 18); assert.equal(summary.summary.totalAppliedVolumeL, 116640);
   assert.equal(summary.summary.appliedVolumeL, 6480);
+  assert.equal(summary.simulation.irrigatedAt, row.field_irrigated_at.toISOString());
 });

@@ -92,7 +92,10 @@ function readGroups(row, contract) {
 function identity(row) {
   if (row.name !== null && typeof row.name !== "string") throw new TypeError("Nombre histórico inválido.");
   return { id: validId(row.id, "simulationId"), name: row.name, fincaId: validId(row.finca_id, "fincaId"),
-    createdAt: dateCopy(row.created_at).toISOString() };
+    createdAt: dateCopy(row.created_at).toISOString(),
+    ...(row.field_irrigated_at != null && { irrigatedAt: dateCopy(row.field_irrigated_at).toISOString() }),
+    ...(row.riego_id != null && { riegoId: validId(row.riego_id, "riegoId") }),
+    ...(row.sector_id != null && { sectorId: validId(row.sector_id, "sectorId") }) };
 }
 function model(row) {
   return { modelVersion: requiredText(row.model_version), contractVersion: requiredText(row.contract_version), sourceHash: requiredText(row.source_hash) };

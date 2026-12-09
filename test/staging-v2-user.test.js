@@ -73,17 +73,21 @@ test("owner policy: two authenticated owners calculate on their own farms and re
       assert.equal(declared.status, 200);
       assert.deepEqual(await declared.json(), {
         contractVersion: ACTIVE_V2.contractVersion, modelVersion: ACTIVE_V2.modelVersion, sourceHash: ACTIVE_V2.sourceHash,
-        creationEnabled: true, creationScope: "owners", frontendOrigin: origin,
+        creationEnabled: true, creationScope: "owners", frontendOrigin: origin, irrigationDate: true,
       });
-      const response = await request(path, userId, post(payload()));
+      const irrigatedAt = "2026-12-08T11:30:00.000Z";
+      const response = await request(path, userId, post({ ...payload(), irrigatedAt }));
       assert.equal(response.status, 201);
       const snapshot = await response.json();
       assert.equal(snapshot.simulation.fincaId, fincaId);
+      assert.equal(snapshot.simulation.irrigatedAt, irrigatedAt);
       assert.deepEqual(snapshot.input, golden.input);
       assert.deepEqual(snapshot.output, golden.output);
       const history = await request(path, userId);
       assert.equal(history.status, 200);
-      assert.equal((await history.json()).items[0].simulation.id, snapshot.simulation.id);
+      const first = (await history.json()).items[0].simulation;
+      assert.equal(first.id, snapshot.simulation.id);
+      assert.equal(first.irrigatedAt, irrigatedAt);
       const detail = await request(`${path}/${snapshot.simulation.id}`, userId);
       assert.equal(detail.status, 200);
       assert.deepEqual(await detail.json(), snapshot);
@@ -93,7 +97,9 @@ test("owner policy: two authenticated owners calculate on their own farms and re
       assert.equal((await request(path, other, post(payload()))).status, 404);
       const again = await request(path, userId, post(payload()));
       assert.equal(again.status, 201);
-      assert.notEqual((await again.json()).simulation.id, snapshot.simulation.id);
+      const undated = (await again.json()).simulation;
+      assert.notEqual(undated.id, snapshot.simulation.id);
+      assert.equal(undated.irrigatedAt, undefined);
       const historyAfterSave = await request(path, userId);
       assert.equal((await historyAfterSave.json()).items.length, 2);
       return snapshot.simulation.id;

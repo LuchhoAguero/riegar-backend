@@ -3,7 +3,7 @@ const { auditRuntimeGrants } = require("./staging-runtime-grants");
 
 const schema = "riegar_academic_staging";
 
-async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort, audit = false, grantPhase = "after" } = {}) {
+async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort, audit = false, grantPhase = "after", verificationEnabled = false, farmManagement = false } = {}) {
   const connection = await db.client.acquireConnection();
   try {
     const query = sql => db.raw(sql).connection(connection).timeout(4000);
@@ -14,6 +14,19 @@ async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort,
     );
     if (identity?.name !== schema || !identity.account?.startsWith("riegar_staging_runtime@")) {
       throw Object.assign(new Error("SQL readiness failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
+    }
+    if (verificationEnabled) {
+      await query("SELECT token_hash FROM pending_registrations LIMIT 0");
+      await query("SELECT token_hash FROM password_resets LIMIT 0");
+    }
+    if (farmManagement) {
+      await query("SELECT realizado_en, registro_hash, sector_id, caudal_lps FROM riegos LIMIT 0");
+      await query("SELECT estado, riego_id, frecuencia, observacion_id FROM tareas_finca LIMIT 0");
+      await query("SELECT riego_id, sector_id FROM irrigation_simulations LIMIT 0");
+      await query("SELECT id, latitud, longitud, localidad_finca FROM fincas LIMIT 0");
+      for (const table of ["sectores_finca", "turnos_agua", "observaciones_campo", "tratamientos_finca", "tareas_historial"]) {
+        await query("SELECT id, finca_id FROM " + table + " LIMIT 0");
+      }
     }
     if (!audit) {
       const [[cipher]] = await query("SHOW SESSION STATUS LIKE 'Ssl_cipher'");
@@ -44,7 +57,7 @@ async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort,
       tlsVerified: socket?.encrypted === true && socket.authorized === true &&
         client?.ssl?.rejectUnauthorized === true && client.ssl.verifyIdentity === true,
       tlsVersion: session.Ssl_version,
-      runtimeGrantsRestricted: auditRuntimeGrants(grants, { phase: grantPhase, roles: identity.roles }).ok,
+      runtimeGrantsRestricted: auditRuntimeGrants(grants, { phase: grantPhase, roles: identity.roles, verificationEnabled, farmManagement }).ok,
     };
   } finally {
     await db.client.releaseConnection(connection);

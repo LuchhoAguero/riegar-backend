@@ -2,6 +2,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const knexFactory = require("knex");
+const jwt = require("jsonwebtoken");
+const { createIrrigationSimulationRouter } = require("../src/routes/irrigation-simulations.router");
+const { createIrrigationSimulationService } = require("../src/services/irrigation-simulations.service");
+const { postInput } = require("../src/routes/irrigation-simulations.http");
 const { ACTIVE_V1, ACTIVE_V2, IrrigationSnapshotError } = require("../src/services/irrigation-simulations.versions");
 const facade = require("../src/services/irrigation-simulations.versioned-mapper");
 const legacy = require("../src/services/irrigation-simulations.mapper");
@@ -10,6 +14,7 @@ const persistence = require("../src/services/irrigation-simulations.persistence"
 const { V2_COLUMNS } = require("../src/services/irrigation-simulations.snapshot");
 const golden = require("./fixtures/irrigation-v2-golden");
 const date = new Date("2026-10-20T15:30:45.123Z");
+const fieldRecordId = "291cf117-409c-4123-922d-e5d410fe2d31";
 function inputV1() {
   const data = structuredClone(golden.input); data.furrow.widthM = data.furrow.furrowSpacingM;
   delete data.furrow.furrowSpacingM; delete data.furrow.furrowCount;
@@ -249,7 +254,7 @@ test("expanded HISTORY SQL is opt-in and preserves ownership, grouped cursor, or
   try {
     const old = persistence.listSnapshots(k, options).toSQL(), expanded = persistence.listVersionedSnapshots(k, options).toSQL();
     assert.ok(!old.sql.includes("model_metadata") && !old.sql.includes("furrow_count"));
-    assert.deepEqual(persistence.VERSIONED_HISTORY_COLUMNS, [...persistence.HISTORY_COLUMNS, "furrow_count", "total_applied_volume_l", "model_metadata"]);
+    assert.deepEqual(persistence.VERSIONED_HISTORY_COLUMNS, [...persistence.HISTORY_COLUMNS, "furrow_count", "total_applied_volume_l", "model_metadata", "field_irrigated_at"]);
     assert.ok(Object.isFrozen(persistence.VERSIONED_HISTORY_COLUMNS));
     for (const c of persistence.VERSIONED_HISTORY_COLUMNS) assert.ok(expanded.sql.includes('`s`.`' + c + '`'));
     assert.match(expanded.sql, /where `s`\.`finca_id` = \? and `f`\.`user_id` = \? and \(`s`\.`created_at` < \? or \(`s`\.`created_at` = \? and `s`\.`id` < \?\)\)/);
@@ -257,4 +262,166 @@ test("expanded HISTORY SQL is opt-in and preserves ownership, grouped cursor, or
     assert.deepEqual(expanded.bindings, [7, 42, date, date, 9, 3]); assert.deepEqual(old.bindings, expanded.bindings);
     assert.ok(!expanded.sql.includes("offset") && !expanded.sql.includes("days_until") && !expanded.sql.includes("total_applied_volume_m3"));
   } finally { await k.destroy(); }
+});
+
+test("recent snapshots use a bounded owner-scoped query across farms", async () => {
+  const db = knexFactory({ client: "mysql2" });
+  try {
+    const { sql, bindings } = persistence.listRecentSnapshots(db, 42, 5).toSQL();
+    assert.ok(sql.includes('inner join `fincas` as `f` on `s`.`finca_id` = `f`.`id`'));
+    assert.ok(sql.includes('`f`.`nombre_finca` as `farm_name`'));
+    assert.ok(sql.endsWith('where `f`.`user_id` = ? order by `s`.`created_at` desc, `s`.`id` desc limit ?'));
+    assert.deepEqual(bindings, [42, 5]);
+  } finally { await db.destroy(); }
+});
+
+test("farm overview SQL aggregates all owned simulations before limiting the preview", async () => {
+  const db = knexFactory({ client: "mysql2" });
+  try {
+    const { sql, bindings } = persistence.farmSimulationOverview(db, { userId: 42, fincaId: 7, limit: 5 }).toSQL();
+    assert.ok(sql.includes('count(*) over () as `simulation_count`, avg(`s`.`application_efficiency_pct`) over () as `average_efficiency_pct`'));
+    assert.ok(sql.endsWith('where `s`.`finca_id` = ? and `f`.`user_id` = ? order by `s`.`created_at` desc, `s`.`id` desc limit ?'));
+    assert.deepEqual(bindings, [7, 42, 5]);
+  } finally { await db.destroy(); }
+});
+
+test("field sync only accepts an opted-in UUID and locks the owned farm before checking for duplicates", async () => {
+  const body = { ...golden.input, fieldRecordId };
+  assert.throws(() => postInput(body, ACTIVE_V2), { code: "INVALID_REQUEST" });
+  const fieldOptions = { fieldSync: true };
+  assert.throws(() => postInput({ ...body, fieldRecordId: "bad-key" }, ACTIVE_V2, fieldOptions), { code: "INVALID_REQUEST" });
+  assert.equal(postInput(body, ACTIVE_V2, fieldOptions).fieldRecordId, fieldRecordId);
+  const irrigatedAt = "2026-12-07T14:00:00.000Z";
+  assert.equal(postInput({ ...body, irrigatedAt }, ACTIVE_V2, fieldOptions).irrigatedAt, irrigatedAt);
+  assert.throws(() => postInput({ ...golden.input, irrigatedAt }, ACTIVE_V2, fieldOptions), { field: "body.irrigatedAt" });
+  assert.throws(() => postInput({ ...body, irrigatedAt: "2026-02-30T14:00:00.000Z" }, ACTIVE_V2, fieldOptions), { field: "body.irrigatedAt" });
+  const db = knexFactory({ client: "mysql2" });
+  try {
+    const lock = persistence.findOwnedFarm(db, 42, 7, "exclusive").toSQL();
+    assert.ok(lock.sql.endsWith("for update"));
+    const read = persistence.findFieldSnapshot(db, { userId: 42, fincaId: 7, fieldRecordId }).toSQL();
+    assert.deepEqual(read.bindings, [7, 42, fieldRecordId, 1]);
+  } finally { await db.destroy(); }
+});
+
+test("replaying the same field record returns the persisted result without calculating or inserting again", async t => {
+  let row;
+  let calculates = 0;
+  let inserts = 0;
+  const trx = {};
+  const db = { transaction: run => run(trx) };
+  t.mock.method(persistence, "findOwnedFarm", async (connection, owner, farm, lock) => {
+    assert.equal(connection, trx);
+    assert.equal(farm, 7);
+    assert.equal(lock, "exclusive");
+    return owner === 42 ? { id: farm } : null;
+  });
+  t.mock.method(persistence, "findFieldSnapshot", async (connection, key) => {
+    assert.equal(connection, trx);
+    assert.deepEqual(key, { userId: 42, fincaId: 7, fieldRecordId });
+    return row?.field_record_id === key.fieldRecordId ? row : undefined;
+  });
+  t.mock.method(persistence, "insertSnapshot", async (connection, snapshot) => {
+    assert.equal(connection, trx);
+    inserts += 1;
+    row = { ...snapshot, id: 19 };
+    return row.id;
+  });
+  t.mock.method(persistence, "findSnapshot", async () => row);
+  const service = createIrrigationSimulationService(db, {
+    descriptor: ACTIVE_V2, now: () => date,
+    calculate: input => { calculates += 1; return ACTIVE_V2.calculate(input); },
+  });
+  const irrigatedAt = "2026-12-06T14:00:00.000Z";
+  const args = { userId: 42, fincaId: 7, name: "Turno", canonicalInput: golden.input, fieldRecordId, irrigatedAt };
+  const first = await service.create(args);
+  assert.equal(first.snapshot.simulation.id, 19);
+  assert.equal(first.snapshot.simulation.createdAt, date.toISOString());
+  assert.equal(first.snapshot.simulation.irrigatedAt, irrigatedAt);
+  assert.equal(facade.mapHistorySummaryVersioned(row).simulation.irrigatedAt, irrigatedAt);
+  const copy = { ...golden.input, crop: { ...Object.fromEntries(Object.entries(golden.input.crop).reverse()) } };
+  assert.deepEqual(await service.create({ ...args, canonicalInput: copy }), first);
+  assert.deepEqual(await service.create({ ...args, name: "Otro turno" }), { kind: "FIELD_RECORD_CONFLICT" });
+  assert.deepEqual(await service.create({ ...args, irrigatedAt: "2026-12-06T15:00:00.000Z" }), { kind: "FIELD_RECORD_CONFLICT" });
+  assert.deepEqual(await service.create({ ...args, userId: 11 }), { kind: "FARM_NOT_FOUND" });
+  assert.equal(calculates, 1);
+  assert.equal(inserts, 1);
+});
+
+test("farm overview preserves database totals, recognizes empty farms and declines unowned farms", async () => {
+  const row = { ...stored(), simulation_count: "12", average_efficiency_pct: "74.250" };
+  let rows = Array.from({ length: 5 }, (_, index) => ({ ...row, id: 10 - index }));
+  let previewQueries = 0;
+  const db = table => ({
+    join() { return this; },
+    where(filters) { this.filters = filters; return this; },
+    async first() {
+      assert.equal(table, "fincas");
+      assert.equal(this.filters.id, 7);
+      return this.filters.user_id === 42 ? { id: 7 } : null;
+    },
+    select() { return this; },
+    orderBy() { return this; },
+    async limit(limit) {
+      assert.equal(limit, 5);
+      assert.deepEqual(this.filters, { "s.finca_id": 7, "f.user_id": 42 });
+      previewQueries += 1;
+      return rows;
+    },
+  });
+  db.raw = () => {};
+  const service = createIrrigationSimulationService(db);
+  const result = await service.overview({ fincaId: 7, userId: 42 });
+  assert.equal(result.overview.count, 12);
+  assert.equal(result.overview.averageEfficiencyPct, 74.25);
+  assert.deepEqual(result.overview.items.map(item => item.simulation.id), [10, 9, 8, 7, 6]);
+
+  rows = [];
+  assert.deepEqual((await service.overview({ fincaId: 7, userId: 42 })).overview, { count: 0, averageEfficiencyPct: null, items: [] });
+  assert.deepEqual(await service.overview({ fincaId: 7, userId: 99 }), { kind: "FARM_NOT_FOUND" });
+  assert.equal(previewQueries, 2);
+});
+
+test("recent route requires a session, derives ownership from it and returns V1 and V2 summaries", async t => {
+  t.mock.method(jwt, "verify", token => {
+    assert.equal(token, "test-session");
+    return { userId: 42 };
+  });
+  const rows = [
+    { ...stored(ACTIVE_V2, false, 2), farm_name: "Finca Sur" },
+    { ...stored(ACTIVE_V1), finca_id: 8, farm_name: "Finca Norte" },
+  ];
+  const queries = [];
+  const router = createIrrigationSimulationRouter(() => ({
+    join() { return this; },
+    where(owner) { queries.push(owner); return this; },
+    select() { return this; },
+    orderBy() { return this; },
+    async limit(limit) { assert.equal(limit, 5); return rows; },
+  }));
+  const request = (headers = {}, query = {}) => new Promise((resolve, reject) => {
+    const res = {
+      statusCode: 200,
+      headers: {},
+      status(code) { this.statusCode = code; return this; },
+      set(key, value) { this.headers[key] = value; return this; },
+      json(body) { resolve({ status: this.statusCode, headers: this.headers, body }); },
+    };
+    const url = "/api/irrigation-simulations/recent";
+    router.handle({ method: "GET", url, headers, query }, res, error => reject(error || new Error("Route missing")));
+  });
+
+  const headers = { authorization: "Bearer test-session" };
+  assert.equal((await request()).status, 401);
+  assert.equal((await request(headers, { userId: "43" })).status, 400);
+  assert.deepEqual(queries, []);
+
+  const response = await request(headers);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers["Cache-Control"], "private, no-store");
+  assert.deepEqual(queries, [{ "f.user_id": 42 }]);
+  const { items } = response.body;
+  assert.deepEqual(items.map(item => [item.simulation.fincaId, item.farmName]), [[7, "Finca Sur"], [8, "Finca Norte"]]);
+  assert.equal(items[0].summary.totalAppliedVolumeL, golden.output.totals.totalAppliedVolumeL);
+  assert.equal(Object.hasOwn(items[1].summary, "totalAppliedVolumeL"), false);
 });
