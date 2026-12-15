@@ -8,6 +8,22 @@ const input = () => structuredClone(golden.input);
 function near(a, b) { assert.ok(Number.isFinite(a)); assert.ok(Math.abs(a - b) <= Math.max(1e-8, 1e-9 * Math.abs(b)), `${a} != ${b}`); }
 function success(data) { const r = calculate(data); assert.equal(r.ok, true, JSON.stringify(r)); return r; }
 
+test("equal applied and estimated infiltrated volumes produce exactly 100% efficiency", () => {
+  const data = input();
+  Object.assign(data.furrow, { furrowSpacingM: 0.8, lengthM: 30.55 });
+  Object.assign(data.irrigation, { flowLps: 0.18472648065789052, durationMin: 80, advanceTimeMin: 30 });
+
+  const { output } = success(data);
+  assert.equal(output.application.appliedVolumeL, output.application.estimatedUsefulVolumeL);
+  assert.equal(output.application.residualLossVolumeL, 0);
+  assert.equal(output.efficiency.applicationEfficiencyPct, 100);
+
+  data.irrigation.flowLps = 0.18472648065789;
+  const rejected = calculate(data);
+  assert.equal(rejected.ok, false);
+  assert.ok(rejected.errors.some(error => error.rule === "useful_not_above_applied"));
+});
+
 test("GV2-01: all nineteen literal expected values, complete diagnostics and exact approved metadata", () => {
   const r = success(input()); let count = 0;
   for (const [g, fields] of Object.entries(golden.output)) for (const [f, value] of Object.entries(fields)) {

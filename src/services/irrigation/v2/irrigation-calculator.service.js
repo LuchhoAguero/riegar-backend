@@ -74,7 +74,12 @@ function calculateIrrigationSimulation(input) {
   const infiltratedDepthEndMm = parameters.infiltrationCoefficient * Math.sqrt(opportunityEndMin);
   const estimatedUsefulVolumeL = infiltratedDepthMiddleMm * furrow.furrowSpacingM * furrow.lengthM;
   const residualLossVolumeL = appliedVolumeL - estimatedUsefulVolumeL;
-  const applicationEfficiencyPct = units.percentPerUnit * estimatedUsefulVolumeL / appliedVolumeL;
+  let applicationEfficiencyPct = units.percentPerUnit * estimatedUsefulVolumeL / appliedVolumeL;
+  if (applicationEfficiencyPct > units.percentPerUnit && estimatedUsefulVolumeL <= appliedVolumeL &&
+      Number.isFinite(appliedVolumeL)) {
+    // Divide first when intermediate rounding exceeds the valid percentage range.
+    applicationEfficiencyPct = (estimatedUsefulVolumeL / appliedVolumeL) * units.percentPerUnit;
+  }
   const dailyCropWaterUseMmPerDay = crop.etoMmPerDay * crop.cropCoefficient;
   // No division for zero use. The guard below distinguishes positive underflow.
   const daysUntilAvailableWaterExhaustion = dailyCropWaterUseMmPerDay > 0
