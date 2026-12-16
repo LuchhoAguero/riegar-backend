@@ -70,6 +70,7 @@ function createFarmManagementRouter(db, { origin, weatherEnabled } = {}) {
   router.get("/riegos/:id", handler(service.readWatering, { item: true }));
   router.post("/riegos", handler(service.createWatering, { body: true, status: 201 }));
   router.put("/riegos/:id", handler(service.editWatering, { item: true, body: true }));
+  router.put("/riegos/:id/anulacion", handler(service.voidWatering, { item: true, body: true }));
   router.get("/tareas", handler(service.listTasks, { query: true }));
   router.get("/tareas/:id", handler(service.readTask, { item: true }));
   router.post("/tareas", handler(service.createTask, { body: true, status: 201 }));

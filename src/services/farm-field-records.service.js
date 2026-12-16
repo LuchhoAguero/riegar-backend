@@ -98,9 +98,17 @@ function createFieldRecordOperations(db, h) {
     if (!row) h.notFound();
     return row;
   }
-  async function validateLinks(config, trx, fincaId, record, previous) {
-    await h.validateSector(trx, fincaId, record.sector_id, previous?.sector_id);
+  async function validateLinks(config, trx, fincaId, farm, record, previous, replay = false) {
+    const sector = await h.validateSector(trx, fincaId, record.sector_id, previous?.sector_id);
     if (config === treatments) {
+      if (!replay && record.superficie_ha !== null) {
+        if (farm.superficie_ha != null && record.superficie_ha > Number(farm.superficie_ha)) {
+          h.invalid("superficieHa", "La superficie tratada no puede superar la superficie total de la finca.");
+        }
+        if (sector && record.superficie_ha > Number(sector.superficie_ha)) {
+          h.invalid("superficieHa", "La superficie tratada no puede superar la superficie del sector.");
+        }
+      }
       if (record.observacion_id) await read(observations, trx, fincaId, record.observacion_id);
       if (record.tarea_id && !await trx("tareas_finca").where({ finca_id: fincaId, id: record.tarea_id }).first("id")) h.notFound();
     }
@@ -108,18 +116,18 @@ function createFieldRecordOperations(db, h) {
   async function create(config, userId, fincaId, body) {
     const now = h.now(), record = parseValues(config, body, true, now), key = h.keyField(body.registroId);
     if (config === observations) record.autor_id = userId;
-    return h.withinFarm(userId, fincaId, async trx => {
+    return h.withinFarm(userId, fincaId, async (trx, farm) => {
       const existing = await h.findByKey(trx, config.table, fincaId, key);
-      await validateLinks(config, trx, fincaId, record, existing);
+      await validateLinks(config, trx, fincaId, farm, record, existing, Boolean(existing));
       const id = await h.insertOnce(trx, config.table, fincaId, key, record, now);
       return data(config, await read(config, trx, fincaId, id));
     });
   }
   async function edit(config, userId, fincaId, id, body) {
     const now = h.now(), record = parseValues(config, body, false, now);
-    return h.withinFarm(userId, fincaId, async trx => {
+    return h.withinFarm(userId, fincaId, async (trx, farm) => {
       const previous = await read(config, trx, fincaId, id);
-      await validateLinks(config, trx, fincaId, record, previous);
+      await validateLinks(config, trx, fincaId, farm, record, previous);
       await trx(config.table).where({ finca_id: fincaId, id }).update({ ...record, actualizado_en: now });
       return data(config, await read(config, trx, fincaId, id));
     });

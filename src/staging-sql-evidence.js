@@ -20,7 +20,7 @@ async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort,
       await query("SELECT token_hash FROM password_resets LIMIT 0");
     }
     if (farmManagement) {
-      await query("SELECT realizado_en, registro_hash, sector_id, caudal_lps FROM riegos LIMIT 0");
+      await query("SELECT realizado_en, registro_hash, sector_id, caudal_lps, anulado_en, motivo_anulacion FROM riegos LIMIT 0");
       await query("SELECT estado, riego_id, frecuencia, observacion_id FROM tareas_finca LIMIT 0");
       await query("SELECT riego_id, sector_id FROM irrigation_simulations LIMIT 0");
       await query("SELECT id, latitud, longitud, localidad_finca FROM fincas LIMIT 0");

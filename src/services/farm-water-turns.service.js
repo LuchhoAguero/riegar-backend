@@ -70,7 +70,7 @@ function createWaterTurnOperations(db, h) {
       }
       if (!["programado", "en_curso"].includes(turn.estado)) h.conflict("El turno ya está cerrado.");
       if (watering) await h.validateSector(trx, fincaId, watering.sector_id, turn.sector_id);
-      const riegoId = watering ? await h.insertOnce(trx, "riegos", fincaId, key, watering, now) : null;
+      const riegoId = watering ? await h.insertWatering(trx, fincaId, key, watering, now) : null;
       await trx("turnos_agua").where({ id, finca_id: fincaId }).update({ estado: state, riego_id: riegoId, actualizado_en: now });
       return data(await get(trx, fincaId, id));
     });

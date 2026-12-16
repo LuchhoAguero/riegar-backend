@@ -22,7 +22,7 @@ function createFarmAnalytics(db, h) {
     const month = h.wateringDateBoundary(periods.at(-1) + "-01", "desde");
     const year = h.wateringDateBoundary(periods.at(-1).slice(0, 4) + "-01-01", "desde");
     const firstMonth = h.wateringDateBoundary(periods[0] + "-01", "desde");
-    const water = () => db("riegos").where({ finca_id: fincaId });
+    const water = () => db("riegos").where({ finca_id: fincaId }).whereNull("anulado_en");
     const metrics = query => query.sum({ volumen: "volumen_m3", minutos: "duracion_min" })
       .count({ cantidad: "*", conVolumen: "volumen_m3" }).first();
     const totals = db("sectores_finca").where({ finca_id: fincaId }).whereNull("archivado_en")
@@ -32,7 +32,7 @@ function createFarmAnalytics(db, h) {
       .where("fin_en", ">", now).orderBy("inicio_en").first("id", "inicio_en");
     const reviews = db("observaciones_campo").where({ finca_id: fincaId }).where("revision_en", ">=", now)
       .orderBy("revision_en").limit(4).select("id", "titulo", "revision_en");
-    const sectors = db("riegos as r").where("r.finca_id", fincaId).where("r.realizado_en", ">=", month)
+    const sectors = db("riegos as r").where("r.finca_id", fincaId).whereNull("r.anulado_en").where("r.realizado_en", ">=", month)
       .leftJoin("sectores_finca as s", "r.sector_id", "s.id").groupBy("r.sector_id", "s.nombre")
       .select("r.sector_id", "s.nombre").sum({ volumen: "r.volumen_m3" })
       .count({ cantidad: "*", conVolumen: "r.volumen_m3" }).orderBy("s.nombre");
@@ -40,6 +40,7 @@ function createFarmAnalytics(db, h) {
       const query = db(table).where({ finca_id: fincaId }).whereNotNull(timestamp)
         .select("id", timestamp + " as fecha").orderBy(timestamp, "desc").orderBy("id", "desc").limit(5);
       if (title) query.select(title + " as titulo");
+      if (table === "riegos") query.whereNull("anulado_en");
       if (table === "tareas_finca") query.where("estado", "completada");
       const rows = await query;
       return rows.map(row => ({ tipo: label, id: row.id, fecha: h.iso(row.fecha), titulo: row.titulo ?? label }));

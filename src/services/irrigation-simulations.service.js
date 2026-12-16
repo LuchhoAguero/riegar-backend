@@ -22,7 +22,7 @@ function createIrrigationSimulationService(knex, { descriptor = ACTIVE_DESCRIPTO
     return knex.transaction(async trx => {
       const farm = await persistence.findOwnedFarm(trx, userId, fincaId, fieldRecordId ? "exclusive" : true);
       if (!farm) return { kind: "FARM_NOT_FOUND" };
-      const watering = riegoId === undefined ? null : await trx("riegos").where({ id: riegoId, finca_id: fincaId }).first("id", "realizado_en", "sector_id");
+      const watering = riegoId === undefined ? null : await trx("riegos").where({ id: riegoId, finca_id: fincaId }).whereNull("anulado_en").first("id", "realizado_en", "sector_id");
       if (riegoId !== undefined && !watering) return { kind: "FARM_NOT_FOUND" };
       if (sectorId && !await trx("sectores_finca").where({ id: sectorId, finca_id: fincaId }).whereNull("archivado_en").first("id")) {
         return { kind: "FARM_NOT_FOUND" };

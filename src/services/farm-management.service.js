@@ -224,6 +224,7 @@ function wateringData(row) {
     finalizadoEn: iso(row.finalizado_en), sistemaRiego: row.sistema_riego ?? null, superficieHa: optionalNumber(row.superficie_ha),
     caudalLps: optionalNumber(row.caudal_lps), fuente: row.fuente ?? null, metodoVolumen: row.metodo_volumen ?? null,
     responsable: row.responsable ?? null,
+    anuladoEn: iso(row.anulado_en), motivoAnulacion: row.motivo_anulacion ?? null,
   };
 }
 
@@ -248,6 +249,26 @@ function wateringRows(db, fincaId) {
   return db("riegos").where({ "riegos.finca_id": fincaId }).select("riegos.*", result, name);
 }
 
+function wateringIdentity(values) {
+  const minute = Math.floor(values.realizado_en.getTime() / 60000) * 60000;
+  return {
+    minute, sector_id: values.sector_id ?? null, sector: values.sector ?? null,
+    duracion_min: values.duracion_min, volumen_m3: values.volumen_m3,
+  };
+}
+
+async function requireDistinctWatering(trx, fincaId, values, previous) {
+  const { minute, sector, ...measurements } = wateringIdentity(values);
+  const sameMinute = trx("riegos").where({ finca_id: fincaId, ...measurements }).whereNull("anulado_en")
+    .whereBetween("realizado_en", [new Date(minute), new Date(minute + 59999)]);
+  if (measurements.sector_id === null) sameMinute.where("sector", sector);
+  // Leave historical duplicates editable when the user only corrects descriptive data.
+  if (previous && await sameMinute.clone().where("id", previous).first("id")) return;
+  if (await sameMinute.first("id")) {
+    fail(409, "DUPLICATE_WATERING", "Ya hay un riego activo con esa fecha, hora, sector, duración y volumen. Revisá el registro existente.", "realizadoEn");
+  }
+}
+
 function findByKey(db, table, fincaId, key) {
   return db(table).where({ finca_id: fincaId, registro_id: key }).first();
 }
@@ -265,6 +286,16 @@ async function insertOnce(db, table, fincaId, key, values, now) {
   return id;
 }
 
+async function insertWatering(trx, fincaId, key, values, now) {
+  const existing = await findByKey(trx, "riegos", fincaId, key);
+  if (!existing) await requireDistinctWatering(trx, fincaId, values);
+  const id = await insertOnce(trx, "riegos", fincaId, key, values, now);
+  if (existing?.anulado_en) {
+    fail(409, "WATERING_VOIDED", "El riego de este envío está anulado. Consultá el historial de la finca.");
+  }
+  return id;
+}
+
 function createFarmManagementService(db, { now = () => new Date(), weatherEnabled, fetchWeather } = {}) {
   async function owned(connection, userId, fincaId, lock = false) {
     const farm = await findOwnedFarm(connection, userId, fincaId, lock);
@@ -272,8 +303,8 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     return farm;
   }
   const withinFarm = (userId, fincaId, run) => db.transaction(async trx => {
-    await owned(trx, userId, fincaId, "exclusive");
-    return run(trx);
+    const farm = await owned(trx, userId, fincaId, "exclusive");
+    return run(trx, farm);
   });
   const helpers = { owned, withinFarm, now, queryId, objectInput, textField, dateField, dayField, decimalField,
     choice, idField, keyField, pageFrom, PAGE_SIZE, likeText, knownFields, invalid, notFound, conflict,
@@ -288,7 +319,7 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     if (!row) notFound();
     return wateringData(row);
   }
-  const turns = createWaterTurnOperations(db, { ...helpers, sources, wateringValues, getWatering, fingerprint,
+  const turns = createWaterTurnOperations(db, { ...helpers, sources, wateringValues, insertWatering, fingerprint,
     validateSector: sectors.validateSector });
 
   async function getTask(trx, fincaId, id) {
@@ -339,7 +370,10 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
   }
 
   async function listWaterings(userId, fincaId, query) {
-    knownFields(query, ["pagina", "desde", "hasta", "sector", "sectorId", "sistema", "fuente"], "query");
+    knownFields(query, ["pagina", "desde", "hasta", "sector", "sectorId", "sistema", "fuente", "incluirAnulados"], "query");
+    if (query.incluirAnulados !== undefined && query.incluirAnulados !== "1") {
+      invalid("incluirAnulados", "El filtro de riegos anulados no es válido.");
+    }
     const page = pageFrom(query.pagina);
     const from = wateringDateBoundary(query.desde, "desde");
     const through = wateringDateBoundary(query.hasta, "hasta", true);
@@ -347,6 +381,7 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     if (from && through && from > through) invalid("hasta", "La fecha Hasta debe ser igual o posterior a Desde.");
     await owned(db, userId, fincaId);
     const history = wateringRows(db, fincaId);
+    if (query.incluirAnulados !== "1") history.whereNull("riegos.anulado_en");
     const sectorId = queryId(query.sectorId, "sectorId");
     if (sectorId) history.where("riegos.sector_id", sectorId);
     likeText(history, "riegos.sistema_riego", textField(query.sistema, "sistema", 120));
@@ -378,7 +413,7 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     const key = keyField(body.registroId);
     return withinFarm(userId, fincaId, async trx => {
       if (values.sector_id) await sectors.validateSector(trx, fincaId, values.sector_id, (await findByKey(trx, "riegos", fincaId, key))?.sector_id);
-      const id = await insertOnce(trx, "riegos", fincaId, key, values, timestamp);
+      const id = await insertWatering(trx, fincaId, key, values, timestamp);
       return getWatering(trx, fincaId, id);
     });
   }
@@ -388,8 +423,27 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     const values = wateringValues(body, timestamp, false);
     return withinFarm(userId, fincaId, async trx => {
       const watering = await getWatering(trx, fincaId, id);
+      if (watering.anuladoEn) conflict("El riego está anulado y no se puede editar.");
       await sectors.validateSector(trx, fincaId, values.sector_id, watering.sectorId);
+      await requireDistinctWatering(trx, fincaId, {
+        ...values,
+        sector_id: Object.hasOwn(values, "sector_id") ? values.sector_id : watering.sectorId,
+      }, id);
       await trx("riegos").where({ id, finca_id: fincaId }).update({ ...values, actualizado_en: timestamp });
+      return getWatering(trx, fincaId, id);
+    });
+  }
+
+  async function voidWatering(userId, fincaId, id, body) {
+    objectInput(body, ["motivo"]);
+    const reason = textField(body.motivo, "motivo", 500, true);
+    return withinFarm(userId, fincaId, async trx => {
+      const watering = await getWatering(trx, fincaId, id);
+      if (watering.anuladoEn) return watering;
+      const timestamp = now();
+      await trx("riegos").where({ id, finca_id: fincaId }).update({
+        anulado_en: timestamp, motivo_anulacion: reason, actualizado_en: timestamp,
+      });
       return getWatering(trx, fincaId, id);
     });
   }
@@ -470,8 +524,10 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
       }
       if ((watering || existingWateringId) && task.tipo !== "riego") invalid("riego", "La tarea debe ser de tipo riego.");
       if (watering) await sectors.validateSector(trx, fincaId, watering.sector_id);
-      if (existingWateringId) await getWatering(trx, fincaId, existingWateringId);
-      const riegoId = watering ? await insertOnce(trx, "riegos", fincaId, key, watering, timestamp) : existingWateringId;
+      if (existingWateringId && (await getWatering(trx, fincaId, existingWateringId)).anuladoEn) {
+        invalid("riegoId", "Elegí un riego activo para completar la tarea.");
+      }
+      const riegoId = watering ? await insertWatering(trx, fincaId, key, watering, timestamp) : existingWateringId;
       await trx("tareas_finca").where({ id, finca_id: fincaId }).update({
         estado: body.estado, cerrada_en: openTaskStatuses.includes(body.estado) ? null : timestamp,
         observacion_final: body.estado === "completada" ? observation : null,
@@ -490,7 +546,7 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
     const timestamp = now();
     const pending = () => db("tareas_finca").where({ finca_id: fincaId }).whereIn("estado", openTaskStatuses);
     const [watering, next, overdue, counts] = await Promise.all([
-      wateringRows(db, fincaId).orderBy("realizado_en", "desc").orderBy("id", "desc").first(),
+      wateringRows(db, fincaId).whereNull("riegos.anulado_en").orderBy("realizado_en", "desc").orderBy("id", "desc").first(),
       pending().where("programada_en", ">", timestamp).orderBy("programada_en").orderBy("id").first(),
       pending().whereRaw("COALESCE(limite_en, programada_en) <= ?", [timestamp]).count({ count: "*" }).first(),
       db("tareas_finca").where({ finca_id: fincaId }).select("estado").count({ count: "*" }).groupBy("estado"),
@@ -516,7 +572,7 @@ function createFarmManagementService(db, { now = () => new Date(), weatherEnable
       page, hasMore: rows.length > PAGE_SIZE };
   }
 
-  return { ...sectors, ...turns, ...fieldRecords, ...weather, ...analytics, listWaterings, readWatering, createWatering, editWatering,
+  return { ...sectors, ...turns, ...fieldRecords, ...weather, ...analytics, listWaterings, readWatering, createWatering, editWatering, voidWatering,
     listTasks, readTask, createTask, editTask, changeTaskStatus, overview, simulationsForReport };
 }
 

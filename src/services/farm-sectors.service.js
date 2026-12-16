@@ -37,9 +37,10 @@ function createSectorOperations(db, h) {
   }
 
   async function validateSector(trx, fincaId, sectorId, previousId) {
-    if (!sectorId || sectorId === previousId) return;
+    if (!sectorId) return null;
     const sector = await get(trx, fincaId, sectorId);
-    if (sector.archivado_en) h.conflict("El sector está archivado. Elegí un sector activo.");
+    if (sector.archivado_en && sectorId !== previousId) h.conflict("El sector está archivado. Elegí un sector activo.");
+    return sector;
   }
 
   async function listSectors(userId, fincaId, query) {
@@ -52,7 +53,7 @@ function createSectorOperations(db, h) {
     if (state === "archivado") lookup.whereNotNull("archivado_en");
     h.likeText(lookup, "nombre", h.textField(query.q, "q", 120));
     h.likeText(lookup, "cultivo", h.textField(query.cultivo, "cultivo", 120));
-    const last = db("riegos").max("realizado_en").whereColumn("sector_id", "sectores_finca.id").as("ultimo_riego_en");
+    const last = db("riegos").max("realizado_en").whereNull("anulado_en").whereColumn("sector_id", "sectores_finca.id").as("ultimo_riego_en");
     const [rows, active] = await Promise.all([
       lookup.select("sectores_finca.*", last).orderBy("nombre").orderBy("id")
         .offset((page - 1) * h.PAGE_SIZE).limit(h.PAGE_SIZE + 1),
