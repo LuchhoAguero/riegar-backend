@@ -13,7 +13,13 @@ const providerErrorCodes = new Set([
   "ERR_TLS_CERT_ALTNAME_INVALID",
 ]);
 
-function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = globalThis.fetch, warn = console.warn } = {}) {
+function createFarmWeatherOperations(db, h, {
+  enabled = false,
+  fetchWeather = globalThis.fetch,
+  warn = console.warn,
+  relayOrigin = process.env.RIEGAR_WEATHER_RELAY_ORIGIN,
+  relayToken = process.env.RIEGAR_WEATHER_RELAY_TOKEN,
+} = {}) {
   const cache = new Map();
   const pending = new Map();
   const lifetime = 30 * 60 * 1000;
@@ -104,9 +110,19 @@ function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = gl
       daily: "temperature_2m_min,temperature_2m_max,precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,weather_code",
     });
     const options = { signal: AbortSignal.timeout(12000), redirect: "error", headers: { Accept: "application/json" } };
+    let forecastUrl = url;
+    if (relayOrigin || relayToken) {
+      if (!/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev\/?$/.test(relayOrigin ?? "") || !/^[a-f0-9]{64}$/.test(relayToken ?? "")) {
+        return unavailable("relay_configuration");
+      }
+      forecastUrl = new URL("/v1/forecast", relayOrigin);
+      options.method = "POST";
+      options.headers = { ...options.headers, Authorization: "Bearer " + relayToken, "Content-Type": "application/json" };
+      options.body = JSON.stringify({ latitude: lat, longitude: lon });
+    }
     let response;
     try {
-      response = await fetchWeather(url, options);
+      response = await fetchWeather(forecastUrl, options);
     } catch (error) {
       const code = error?.cause?.code ?? error?.code;
       return unavailable(options.signal.aborted ? "timeout" : "connection", providerErrorCodes.has(code) ? { code } : {});

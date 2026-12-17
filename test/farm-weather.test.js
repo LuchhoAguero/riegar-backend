@@ -82,6 +82,38 @@ test("provider connection diagnostics record a known code without exposing the r
   ]);
 });
 
+test("the configured Worker receives only the rounded point and its dedicated authorization", async () => {
+  const token = "ab".repeat(32);
+  const service = createFarmWeatherOperations(null, helpers, {
+    enabled: true,
+    relayOrigin: "https://riegar-clima.ejemplo.workers.dev",
+    relayToken: token,
+    warn() {},
+    async fetchWeather(url, options) {
+      assert.equal(url.href, "https://riegar-clima.ejemplo.workers.dev/v1/forecast");
+      assert.equal(options.method, "POST");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, "Bearer " + token);
+      assert.deepEqual(JSON.parse(options.body), { latitude: "-32.900", longitude: "-68.800" });
+      return Response.json({ current: { time: "2026-12-08T12:00" }, daily: { time: ["2026-12-08"] } });
+    },
+  });
+  assert.equal((await service.getWeather(7, 1)).estado, "disponible");
+});
+
+test("the Worker rejects unauthenticated and invalid requests before calling Open-Meteo", async () => {
+  const { default: relay } = await import("../workers/open-meteo-relay.mjs");
+  const env = { RIEGAR_WEATHER_RELAY_TOKEN: "test-worker-secret" };
+  const endpoint = "https://riegar-clima.ejemplo.workers.dev/v1/forecast";
+  assert.equal((await relay.fetch(new Request(endpoint), env)).status, 405);
+  assert.equal((await relay.fetch(new Request(endpoint, { method: "POST" }), env)).status, 401);
+  const request = new Request(endpoint, {
+    method: "POST", headers: { Authorization: "Bearer " + env.RIEGAR_WEATHER_RELAY_TOKEN },
+    body: JSON.stringify({ latitude: "33.120", longitude: "-68.407" }),
+  });
+  assert.equal((await relay.fetch(request, env)).status, 400);
+});
+
 test("invalid stored coordinates never reach the forecast provider or the report cache", async () => {
   let calls = 0;
   for (const [latitud, longitud] of [[33.154851, 68.356488], [-33.15, 68.35], [-68.35, -33.15], [null, -68.35]]) {
