@@ -114,6 +114,23 @@ test("the Worker rejects unauthenticated and invalid requests before calling Ope
   assert.equal((await relay.fetch(request, env)).status, 400);
 });
 
+test("the Worker refuses an upstream redirect without exposing its destination", async t => {
+  const { default: relay } = await import("../workers/open-meteo-relay.mjs");
+  const upstream = t.mock.method(globalThis, "fetch", async () => Response.redirect("https://other.example"));
+  const env = { RIEGAR_WEATHER_RELAY_TOKEN: "test-worker-secret" };
+  const request = new Request("https://riegar-clima.ejemplo.workers.dev/v1/forecast", {
+    method: "POST", headers: { Authorization: "Bearer " + env.RIEGAR_WEATHER_RELAY_TOKEN },
+    body: JSON.stringify({ latitude: "-33.120", longitude: "-68.407" }),
+  });
+  const response = await relay.fetch(request, env);
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get("Location"), null);
+  assert.equal(upstream.mock.callCount(), 1);
+  const [url, options] = upstream.mock.calls[0].arguments;
+  assert.equal(url.hostname, "api.open-meteo.com");
+  assert.equal(options.redirect, "manual");
+});
+
 test("invalid stored coordinates never reach the forecast provider or the report cache", async () => {
   let calls = 0;
   for (const [latitud, longitud] of [[33.154851, 68.356488], [-33.15, 68.35], [-68.35, -33.15], [null, -68.35]]) {

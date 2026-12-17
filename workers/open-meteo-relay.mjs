@@ -30,8 +30,12 @@ export default {
     forecast.search = new URLSearchParams({ latitude: point.latitude, longitude: point.longitude, ...fields }).toString();
     try {
       const response = await fetch(forecast, {
-        signal: AbortSignal.timeout(8500), redirect: "error", headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(8500), redirect: "manual", headers: { Accept: "application/json" },
       });
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => {});
+        return new Response(null, { status: 502 });
+      }
       const headers = new Headers({ "Cache-Control": "no-store" });
       for (const field of ["Content-Type", "Retry-After"]) {
         const value = response.headers.get(field);
