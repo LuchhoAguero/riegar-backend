@@ -52,11 +52,34 @@ test("weather requests are authorized, share an in-flight query and produce only
 
 test("missing provider responses are explicit and retries use a short cache", async () => {
   let calls = 0;
-  const service = createFarmWeatherOperations(null, helpers, { enabled: true, async fetchWeather() { calls++; return { ok: false }; } });
+  const warnings = [];
+  const service = createFarmWeatherOperations(null, helpers, {
+    enabled: true,
+    warn: warning => warnings.push(JSON.parse(warning)),
+    async fetchWeather() { calls++; return { ok: false, status: 429 }; },
+  });
   assert.equal((await service.getWeather(7, 1)).estado, "no_disponible");
   assert.equal((await service.getWeather(7, 1)).estado, "no_disponible");
   assert.equal(await service.cachedWeather(7, 1), null);
   assert.equal(calls, 1);
+  assert.deepEqual(warnings, [
+    { event: "farm_weather_unavailable", provider: "Open-Meteo", reason: "http", status: 429 },
+  ]);
+});
+
+test("provider connection diagnostics record a known code without exposing the request", async () => {
+  const warnings = [];
+  const service = createFarmWeatherOperations(null, helpers, {
+    enabled: true,
+    warn: warning => warnings.push(JSON.parse(warning)),
+    async fetchWeather(url) {
+      throw new Error(url.href, { cause: { code: "ENOTFOUND" } });
+    },
+  });
+  assert.deepEqual(await service.getWeather(7, 1), { estado: "no_disponible", fuente: "Open-Meteo" });
+  assert.deepEqual(warnings, [
+    { event: "farm_weather_unavailable", provider: "Open-Meteo", reason: "connection", code: "ENOTFOUND" },
+  ]);
 });
 
 test("invalid stored coordinates never reach the forecast provider or the report cache", async () => {

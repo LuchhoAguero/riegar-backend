@@ -6,11 +6,23 @@ function inArgentinaRegion(lat, lon) {
     && Number.isFinite(lon) && lon >= -74 && lon <= -53;
 }
 
-function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = globalThis.fetch } = {}) {
+const providerErrorCodes = new Set([
+  "EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT",
+  "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET",
+  "CERT_HAS_EXPIRED", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN",
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+]);
+
+function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = globalThis.fetch, warn = console.warn } = {}) {
   const cache = new Map();
   const pending = new Map();
   const lifetime = 30 * 60 * 1000;
   const source = "Open-Meteo";
+
+  function unavailable(reason, details = {}) {
+    warn(JSON.stringify({ event: "farm_weather_unavailable", provider: source, reason, ...details }));
+    return { estado: "no_disponible", fuente: source };
+  }
 
   function coordinates(farm) {
     const latitud = h.optionalNumber(farm.latitud);
@@ -91,10 +103,27 @@ function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = gl
       current: "temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,precipitation,weather_code,is_day",
       daily: "temperature_2m_min,temperature_2m_max,precipitation_sum,precipitation_probability_max,et0_fao_evapotranspiration,weather_code",
     });
-    const response = await fetchWeather(url, { signal: AbortSignal.timeout(12000), redirect: "error", headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error("Weather provider unavailable");
-    const payload = await response.json();
-    if (!payload.current || !Array.isArray(payload.daily?.time) || !payload.daily.time.length) throw new Error("Incomplete forecast");
+    const options = { signal: AbortSignal.timeout(12000), redirect: "error", headers: { Accept: "application/json" } };
+    let response;
+    try {
+      response = await fetchWeather(url, options);
+    } catch (error) {
+      const code = error?.cause?.code ?? error?.code;
+      return unavailable(options.signal.aborted ? "timeout" : "connection", providerErrorCodes.has(code) ? { code } : {});
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return unavailable("http", Number.isInteger(response.status) ? { status: response.status } : {});
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      return unavailable(options.signal.aborted ? "timeout" : "response_read");
+    }
+    if (!payload?.current || !Array.isArray(payload.daily?.time) || !payload.daily.time.length) {
+      return unavailable("incomplete_forecast");
+    }
     const actual = payload.current;
     const finite = value => Number.isFinite(value) ? value : null;
     const today = actual.time?.slice(0, 10);
@@ -125,7 +154,7 @@ function createFarmWeatherOperations(db, h, { enabled = false, fetchWeather = gl
     if (previous?.until > now) return previous.data;
     if (pending.has(key)) return pending.get(key);
     if (pending.size >= 20) return { estado: "no_disponible", fuente: source };
-    const work = forecast(lat, lon).catch(() => ({ estado: "no_disponible", fuente: source })).then(data => {
+    const work = forecast(lat, lon).catch(() => unavailable("unexpected")).then(data => {
       if (cache.size >= 256) cache.delete(cache.keys().next().value);
       cache.set(key, { data, until: now + (data.estado === "disponible" ? lifetime : 5 * 60 * 1000) });
       return data;
