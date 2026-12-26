@@ -26,8 +26,14 @@ const grants = {
 
 async function provision() {
   const { adminPassword, runtimePassword, ca } = JSON.parse(readFileSync(0, "utf8"));
-  if (!adminPassword || typeof runtimePassword !== "string" || runtimePassword.length < 24 || !ca) {
-    throw new Error("Faltan las credenciales o el certificado de RDS.");
+  if (typeof adminPassword !== "string" || !adminPassword) {
+    throw Object.assign(new Error("Falta la clave de admin de MySQL."), { code: "RDS_ADMIN_PASSWORD_REQUIRED" });
+  }
+  if (typeof runtimePassword !== "string" || runtimePassword.length < 24) {
+    throw Object.assign(new Error("La clave nueva de QA debe tener al menos 24 caracteres."), { code: "QA_PASSWORD_TOO_SHORT" });
+  }
+  if (typeof ca !== "string" || !ca) {
+    throw Object.assign(new Error("Falta el certificado de RDS."), { code: "RDS_CA_REQUIRED" });
   }
   const connection = { host, port: 3306, connectTimeout: 6000,
     ssl: { ca, rejectUnauthorized: true, verifyIdentity: true } };
@@ -37,10 +43,12 @@ async function provision() {
     const [[identity]] = await admin.query("SELECT @@server_uuid AS uuid, VERSION() AS version, CURRENT_USER() AS account");
     const uuidHash = createHash("sha256").update(identity.uuid.toLowerCase()).digest("hex");
     if (uuidHash !== expectedUuidHash || !/^8\.4\./.test(identity.version) || identity.account !== "admin@%") {
-      throw new Error("El servidor no coincide con el RDS autorizado.");
+      throw Object.assign(new Error("El servidor no coincide con el RDS autorizado."), { code: "RDS_IDENTITY_MISMATCH" });
     }
     await admin.query("SELECT GET_LOCK('riegar_qa_provision', 0) AS acquired").then(([[row]]) => {
-      if (row.acquired !== 1) throw new Error("Ya hay otro aprovisionamiento de QA en curso.");
+      if (row.acquired !== 1) {
+        throw Object.assign(new Error("Ya hay otro aprovisionamiento de QA en curso."), { code: "QA_PROVISION_LOCKED" });
+      }
     });
     await admin.query("CREATE DATABASE IF NOT EXISTS riegar_qa CHARACTER SET utf8mb4");
     const migrationDb = knex({ client: "mysql2", connection: { ...adminOptions, database: profile.schema },
@@ -57,7 +65,7 @@ async function provision() {
         expectedHost: host, expectedPort: 3306, expectedUuidHash, grantPhase: "owners",
         verificationEnabled: true, farmManagement: true });
       if (Object.entries(evidence).some(([key, value]) => key !== "tlsVersion" && value !== true)) {
-        throw new Error("Falló la verificación de permisos o TLS de QA.");
+        throw Object.assign(new Error("Falló la verificación de permisos o TLS de QA."), { code: "QA_SQL_EVIDENCE_INVALID" });
       }
       console.log("QA verificado: esquema, migraciones, usuario y TLS.");
     } finally { await runtime.destroy(); }

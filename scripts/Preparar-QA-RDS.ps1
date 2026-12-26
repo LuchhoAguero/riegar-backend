@@ -10,8 +10,13 @@ try {
 
 $ca = (Invoke-WebRequest 'https://truststore.pki.rds.amazonaws.com/us-east-2/us-east-2-bundle.pem' -UseBasicParsing -TimeoutSec 20).Content
 if ($ca -is [byte[]]) { $ca = [Text.Encoding]::UTF8.GetString($ca) }
-$admin = Read-Host 'Clave vigente del administrador de RDS' -AsSecureString
-$runtime = Read-Host 'Nueva clave del usuario QA (24 caracteres como mínimo). Conservála para Render' -AsSecureString
+do {
+    $runtime = Read-Host 'Nueva clave del usuario QA (24 caracteres como mínimo). Conservála para Render' -AsSecureString
+    if ($runtime.Length -ge 24) { break }
+    $runtime.Dispose()
+    Write-Host 'La clave nueva de QA debe tener al menos 24 caracteres.'
+} while ($true)
+$admin = Read-Host 'Clave vigente de admin de MySQL en AWS RDS (distinta de la clave de la consola AWS)' -AsSecureString
 $originalEncoding = $OutputEncoding
 try {
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
