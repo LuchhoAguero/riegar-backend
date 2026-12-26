@@ -43,6 +43,23 @@ test("missing required variables identify only the field name", () => {
   }
 });
 
+test("QA and production bind the MySQL schema, runtime account and browser origin", () => {
+  const settings = { ...env, RIEGAR_EXPECTED_DB_HOST: env.DB_HOST,
+    RIEGAR_EXPECTED_DB_UUID_SHA256: "a".repeat(64) };
+  const qa = { ...settings, RIEGAR_RUNTIME: "qa", DB_NAME: "riegar_qa",
+    DB_USER: "riegar_qa_runtime", CORS_ORIGIN: "http://localhost:5173" };
+  const production = { ...settings, RIEGAR_RUNTIME: "production", DB_NAME: "riegar_prod",
+    DB_USER: "riegar_prod_runtime" };
+  assert.equal(readStagingEnvironment(qa).databaseIdentity.schema, "riegar_qa");
+  assert.equal(readStagingEnvironment(production).databaseIdentity.account, "riegar_prod_runtime");
+  assert.throws(() => readStagingEnvironment({ ...qa, DB_NAME: production.DB_NAME }), { field: "DB_NAME" });
+  assert.throws(() => readStagingEnvironment({ ...qa, DB_USER: production.DB_USER }), { field: "DB_USER" });
+  assert.throws(() => readStagingEnvironment({ ...production, CORS_ORIGIN: qa.CORS_ORIGIN }), { field: "CORS_ORIGIN" });
+  assert.throws(() => readStagingEnvironment({ ...qa, RIEGAR_EXPECTED_DB_UUID_SHA256: undefined }), {
+    field: "RIEGAR_EXPECTED_DB_UUID_SHA256",
+  });
+});
+
 test("startup errors classify SQL, TLS, identity and network without logging provider messages or secrets", () => {
   const categories = {
     ER_ACCESS_DENIED_ERROR: "database_authentication", ER_DBACCESS_DENIED_ERROR: "database_permissions",

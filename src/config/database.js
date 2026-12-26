@@ -56,7 +56,7 @@ function createKnexConfig() {
   return {
     client: "mysql2",
     connection: getDatabaseConnection(),
-    ...(process.env.RIEGAR_RUNTIME === "academic-staging" ? {
+    ...(["academic-staging", "qa", "production"].includes(process.env.RIEGAR_RUNTIME) ? {
       acquireConnectionTimeout: 5000,
       pool: { min: 0, max: 5 },
     } : {}),

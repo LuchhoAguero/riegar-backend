@@ -3,13 +3,14 @@ const auth = require("../middleware/auth.middleware");
 const { HttpInputError, routeId, knownFields } = require("./irrigation-simulations.http");
 const { createFarmManagementService } = require("../services/farm-management.service");
 
-function createFarmManagementRouter(db, { origin, weatherEnabled } = {}) {
+function createFarmManagementRouter(db, { origin, additionalOrigin, weatherEnabled } = {}) {
+  const allowedOrigins = [origin, additionalOrigin].filter(Boolean);
   const service = createFarmManagementService(db, { weatherEnabled });
   const router = express.Router({ mergeParams: true });
   router.use(auth);
   router.use((req, res, next) => {
     res.set("Cache-Control", "private, no-store");
-    if (req.method !== "GET" && req.method !== "HEAD" && origin && req.get("Origin") !== origin) {
+    if (req.method !== "GET" && req.method !== "HEAD" && allowedOrigins.length && !allowedOrigins.includes(req.get("Origin"))) {
       return res.status(403).json({ error: "La operación requiere el origen autorizado.", code: "ORIGIN_NOT_ALLOWED" });
     }
     next();

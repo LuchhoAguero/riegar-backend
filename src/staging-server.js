@@ -31,10 +31,16 @@ const STARTUP_ERROR_CATEGORIES = Object.freeze({
   SELF_SIGNED_CERT_IN_CHAIN: "tls_certificate",
   DEPTH_ZERO_SELF_SIGNED_CERT: "tls_certificate",
 });
+const databaseProfiles = Object.freeze({
+  "academic-staging": { schema: "riegar_academic_staging", account: "riegar_staging_runtime" },
+  qa: { schema: "riegar_qa", account: "riegar_qa_runtime" },
+  production: { schema: "riegar_prod", account: "riegar_prod_runtime" },
+});
+
 const ENVIRONMENT_FIELDS = new Set([
-  "RENDER", "RIEGAR_RUNTIME", "DB_NAME", "DB_USER", "DB_HOST", "RIEGAR_STAGING_DB_HOST",
+  "RENDER", "RIEGAR_RUNTIME", "DB_NAME", "DB_USER", "DB_HOST", "RIEGAR_EXPECTED_DB_HOST", "RIEGAR_STAGING_DB_HOST", "RIEGAR_EXPECTED_DB_UUID_SHA256",
   "DB_PORT", "DB_PASSWORD", "DB_SSL", "DB_SSL_VERIFY_IDENTITY", "NODE_TLS_REJECT_UNAUTHORIZED",
-  "DB_SSL_CA_PEM", "DB_SSL_CA_PATH", "JWT_SECRET", "CORS_ORIGIN", "PORT", "EMAIL_USER", "EMAIL_PASS",
+  "DB_SSL_CA_PEM", "DB_SSL_CA_PATH", "JWT_SECRET", "CORS_ORIGIN", "RIEGAR_QA_WEB_ORIGIN", "PORT", "EMAIL_USER", "EMAIL_PASS",
   "RIEGAR_DEMO_ENABLE_V2", "RIEGAR_DEMO_V2_SCOPE", "RIEGAR_DEMO_V2_USER_ID", "RIEGAR_DEMO_V2_FARM_ID", "RIEGAR_DEMO_V2_TRIAL_ID", "RIEGAR_DEMO_V2_PUBLIC_KEY",
   "RIEGAR_DEMO_V2_PILOT_USER_IDS", "RIEGAR_STAGING_DB_UUID_SHA256",
 ]);
@@ -66,23 +72,31 @@ function readStagingEnvironment(env) {
       { code: "STAGING_ENVIRONMENT_INVALID", field });
   };
   requireValue(env.RENDER === "true", "RENDER");
-  requireValue(env.RIEGAR_RUNTIME === "academic-staging", "RIEGAR_RUNTIME");
-  requireValue(env.DB_NAME === "riegar_academic_staging", "DB_NAME");
-  requireValue(env.DB_USER === "riegar_staging_runtime", "DB_USER");
+  const profile = Object.hasOwn(databaseProfiles, env.RIEGAR_RUNTIME) && databaseProfiles[env.RIEGAR_RUNTIME];
+  requireValue(profile, "RIEGAR_RUNTIME");
+  requireValue(env.DB_NAME === profile.schema, "DB_NAME");
+  requireValue(env.DB_USER === profile.account, "DB_USER");
   requireValue(/^(?=.{1,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(env.DB_HOST || "") &&
     !isIP(env.DB_HOST), "DB_HOST");
-  requireValue(env.DB_HOST === env.RIEGAR_STAGING_DB_HOST, "RIEGAR_STAGING_DB_HOST");
+  const legacy = env.RIEGAR_RUNTIME === "academic-staging";
+  const hostField = legacy ? "RIEGAR_STAGING_DB_HOST" : "RIEGAR_EXPECTED_DB_HOST";
+  const uuidField = legacy ? "RIEGAR_STAGING_DB_UUID_SHA256" : "RIEGAR_EXPECTED_DB_UUID_SHA256";
+  requireValue(env.DB_HOST === env[hostField], hostField);
   requireValue(/^\d+$/.test(env.DB_PORT || "") && Number(env.DB_PORT) >= 1 &&
     Number(env.DB_PORT) <= 65535, "DB_PORT");
   requireValue(Boolean(env.DB_PASSWORD), "DB_PASSWORD");
-  requireValue(env.RIEGAR_STAGING_DB_UUID_SHA256 === undefined ||
-    /^[a-f0-9]{64}$/.test(env.RIEGAR_STAGING_DB_UUID_SHA256), "RIEGAR_STAGING_DB_UUID_SHA256");
+  requireValue((legacy && env[uuidField] === undefined) ||
+    /^[a-f0-9]{64}$/.test(env[uuidField] || ""), uuidField);
   requireValue(env.DB_SSL === "true", "DB_SSL");
   requireValue(env.DB_SSL_VERIFY_IDENTITY === "true", "DB_SSL_VERIFY_IDENTITY");
   requireValue(env.NODE_TLS_REJECT_UNAUTHORIZED !== "0", "NODE_TLS_REJECT_UNAUTHORIZED");
   requireValue(Boolean(env.DB_SSL_CA_PEM) !== Boolean(env.DB_SSL_CA_PATH), "DB_SSL_CA_PEM");
   requireValue(typeof env.JWT_SECRET === "string" && Buffer.byteLength(env.JWT_SECRET) >= 32, "JWT_SECRET");
-  requireValue(validOrigin(env.CORS_ORIGIN), "CORS_ORIGIN");
+  const qa = env.RIEGAR_RUNTIME === "qa";
+  requireValue(qa ? env.CORS_ORIGIN === "http://localhost:5173" : validOrigin(env.CORS_ORIGIN), "CORS_ORIGIN");
+  if (env.RIEGAR_QA_WEB_ORIGIN) {
+    requireValue(qa && validOrigin(env.RIEGAR_QA_WEB_ORIGIN), "RIEGAR_QA_WEB_ORIGIN");
+  }
   requireValue(/^\d+$/.test(env.PORT || "") && Number(env.PORT) >= 1 && Number(env.PORT) <= 65535, "PORT");
   requireValue(!env.EMAIL_USER, "EMAIL_USER");
   requireValue(!env.EMAIL_PASS, "EMAIL_PASS");
@@ -118,6 +132,8 @@ function readStagingEnvironment(env) {
     requireValue(validPublicKey(env.RIEGAR_DEMO_V2_PUBLIC_KEY), "RIEGAR_DEMO_V2_PUBLIC_KEY");
   }
   return { port: Number(env.PORT), origin: env.CORS_ORIGIN, creationEnabled,
+    ...(!legacy ? { databaseIdentity: profile, expectedHost: env[hostField], expectedUuidHash: env[uuidField] } : {}),
+    ...(qa && env.RIEGAR_QA_WEB_ORIGIN ? { additionalOrigin: env.RIEGAR_QA_WEB_ORIGIN } : {}),
     ...(creationScope !== "trial" ? { creationScope } : {}),
     ...(pilotUserIds ? { pilotUserIds } : {}),
     ...(creationScope === "trial" && creationUserId !== undefined ? { creationUserId: Number(creationUserId) } : {}),
@@ -166,9 +182,10 @@ async function main() {
       grantPhase: ownersEnabled ? "owners" : "after",
       verificationEnabled,
       farmManagement,
-      expectedHost: process.env.RIEGAR_STAGING_DB_HOST,
+      identityProfile: settings.databaseIdentity,
+      expectedHost: settings.expectedHost ?? process.env.RIEGAR_STAGING_DB_HOST,
       expectedPort: Number(process.env.DB_PORT),
-      expectedUuidHash: process.env.RIEGAR_STAGING_DB_UUID_SHA256,
+      expectedUuidHash: settings.expectedUuidHash ?? process.env.RIEGAR_STAGING_DB_UUID_SHA256,
     });
     console.log(JSON.stringify({ event: "staging_sql_evidence", ...evidence }));
     if ((ownersEnabled || farmManagement) && Object.entries(evidence).some(([key, value]) => key !== "tlsVersion" && value !== true)) {
@@ -183,7 +200,7 @@ async function main() {
     const app = createApp({ staging: {
       ...settings, fieldSync: process.env.RIEGAR_FIELD_SYNC_ENABLED === "true", farmManagement,
       weatherEnabled: process.env.RIEGAR_OPEN_METEO_ENABLED === "true",
-      ready: () => databaseReady(db, { verificationEnabled, farmManagement }), log,
+      ready: () => databaseReady(db, { identityProfile: settings.databaseIdentity, verificationEnabled, farmManagement }), log,
     } });
     const { server, close } = createStagingServer({ app, destroyDatabase: () => db.destroy(), log });
     server.once("error", () => {

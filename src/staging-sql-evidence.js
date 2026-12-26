@@ -1,9 +1,9 @@
 const { createHash } = require("node:crypto");
 const { auditRuntimeGrants } = require("./staging-runtime-grants");
 
-const schema = "riegar_academic_staging";
+const legacyIdentity = { schema: "riegar_academic_staging", account: "riegar_staging_runtime" };
 
-async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort, audit = false, grantPhase = "after", verificationEnabled = false, farmManagement = false } = {}) {
+async function databaseReady(db, { identityProfile = legacyIdentity, expectedUuidHash, expectedHost, expectedPort, audit = false, grantPhase = "after", verificationEnabled = false, farmManagement = false } = {}) {
   const connection = await db.client.acquireConnection();
   try {
     const query = sql => db.raw(sql).connection(connection).timeout(4000);
@@ -12,7 +12,7 @@ async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort,
       "@@server_uuid AS uuid, CURRENT_ROLE() AS roles" :
       "SELECT DATABASE() AS name, CURRENT_USER() AS account"
     );
-    if (identity?.name !== schema || !identity.account?.startsWith("riegar_staging_runtime@")) {
+    if (identity?.name !== identityProfile.schema || !identity.account?.startsWith(identityProfile.account + "@")) {
       throw Object.assign(new Error("SQL readiness failed"), { code: "STAGING_SQL_IDENTITY_INVALID" });
     }
     if (verificationEnabled) {
@@ -57,7 +57,7 @@ async function databaseReady(db, { expectedUuidHash, expectedHost, expectedPort,
       tlsVerified: socket?.encrypted === true && socket.authorized === true &&
         client?.ssl?.rejectUnauthorized === true && client.ssl.verifyIdentity === true,
       tlsVersion: session.Ssl_version,
-      runtimeGrantsRestricted: auditRuntimeGrants(grants, { phase: grantPhase, roles: identity.roles, verificationEnabled, farmManagement }).ok,
+      runtimeGrantsRestricted: auditRuntimeGrants(grants, { schema: identityProfile.schema, phase: grantPhase, roles: identity.roles, verificationEnabled, farmManagement }).ok,
     };
   } finally {
     await db.client.releaseConnection(connection);

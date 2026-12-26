@@ -15,7 +15,7 @@ const { ACTIVE_DESCRIPTOR, ACTIVE_V2 } = require("./services/irrigation-simulati
 const { createTrialBudget } = require("./staging-trial-budget");
 const { validOwnerId, validPilotUserIds } = require("./staging-pilot");
 
-function installStagingRoutes(app, { origin, ready, log, creationEnabled, creationScope = "trial",
+function installStagingRoutes(app, { origin, additionalOrigin, ready, log, creationEnabled, creationScope = "trial",
   creationUserId, creationFarmId, trialId, trialPublicKey, pilotUserIds, fieldSync, farmManagement }, descriptor) {
   const ownerPolicyEnabled = creationEnabled === true &&
     [creationUserId, creationFarmId, trialId, trialPublicKey].every(value => value === undefined);
@@ -33,18 +33,19 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
     if (!validOwnerId(userId)) return false;
     return ownersEnabled || pilotIds.has(userId) || (userId === creationUserId && budget?.available() === true);
   };
+  const allowedOrigins = [origin, additionalOrigin].filter(Boolean);
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     const started = Date.now();
     res.set("Cache-Control", "no-store");
     res.on("finish", () => log({ event: "staging_request", status: res.statusCode, durationMs: Date.now() - started }));
     const incoming = req.get("Origin");
-    if (incoming && incoming !== origin) {
+    if (incoming && !allowedOrigins.includes(incoming)) {
       return res.status(403).json({ error: "Origen no permitido.", code: "ORIGIN_NOT_ALLOWED" });
     }
     next();
   });
-  app.use(cors({ origin, methods: ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"],
+  app.use(cors({ origin: allowedOrigins, methods: ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization", "X-Riegar-Trial-Permit"], maxAge: 600 }));
 
   app.get("/api/ready", async (req, res) => {
@@ -69,7 +70,7 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
       modelVersion: descriptor.modelVersion,
       sourceHash: descriptor.sourceHash,
       creationEnabled: enabled,
-      frontendOrigin: origin,
+      frontendOrigin: req.get("Origin") || origin,
       ...(enabled && !budget ? { creationScope } : {}),
       ...(enabled && ownersEnabled ? { irrigationDate: true } : {}),
       ...(enabled && ownersEnabled && farmManagement ? { wateringLink: true } : {}),
@@ -80,7 +81,7 @@ function installStagingRoutes(app, { origin, ready, log, creationEnabled, creati
   app.post("/api/fincas/:fincaId/irrigation-simulations", auth, (req, res, next) => {
     if (creationEnabled !== true) return res.status(403).json({ error: "La creación de simulaciones está deshabilitada en staging.", code: "SIMULATION_CREATION_DISABLED" });
     if (!canCreate(req)) return res.status(403).json({ error: "Esta sesión no tiene habilitada la creación de simulaciones.", code: "SIMULATION_CREATION_DISABLED" });
-    if (req.get("Origin") !== origin) return res.status(403).json({ error: "La creación requiere el origen académico autorizado.", code: "ORIGIN_NOT_ALLOWED" });
+    if (!allowedOrigins.includes(req.get("Origin"))) return res.status(403).json({ error: "La creación requiere un origen autorizado.", code: "ORIGIN_NOT_ALLOWED" });
     // El servicio transaccional identifica la finca con el usuario del JWT.
     if (!budget) return next();
     if (String(req.params.fincaId) !== String(creationFarmId) ||
@@ -138,7 +139,7 @@ function createApp({ staging } = {}) {
   app.use(authRoutes);
   app.use(fincasRoutes);
   if (farmManagement) app.use("/api/fincas/:fincaId/gestion", createFarmManagementRouter(require("./config/knex"), {
-    origin: staging.origin, weatherEnabled: staging.weatherEnabled === true,
+    origin: staging.origin, additionalOrigin: staging.additionalOrigin, weatherEnabled: staging.weatherEnabled === true,
   }));
   app.use(calculosRoutes);
   if (!staging) app.use(contactRoutes);

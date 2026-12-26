@@ -1,4 +1,3 @@
-const schema = "riegar_academic_staging";
 const baseGrants = Object.freeze({
   users: ["INSERT", "SELECT"],
   fincas: ["DELETE", "INSERT", "SELECT", "UPDATE"],
@@ -17,7 +16,7 @@ const passwordUpdate = /^UPDATE\s*\(\s*(?:password_hash|`password_hash`|"passwor
 const identifier = "(?:\x60([a-z0-9_]+)\x60|\"([a-z0-9_]+)\"|([a-z0-9_]+))";
 const tableGrant = new RegExp("^GRANT ([A-Z_, ()\x60\"]+) ON " + identifier + "\\." + identifier + " TO \\S", "i");
 
-function auditRuntimeGrants(rows, { phase, roles, verificationEnabled = false, farmManagement = false }) {
+function auditRuntimeGrants(rows, { schema = "riegar_academic_staging", phase, roles, verificationEnabled = false, farmManagement = false }) {
   if (roles !== "NONE" || !["before", "after-pending", "after", "owners"].includes(phase) || !Array.isArray(rows)) {
     return { ok: false };
   }

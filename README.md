@@ -1,54 +1,27 @@
-# RiegAR Backend
+# API de RiegAR
 
-API de RiegAR con Node.js, Express, Knex y MySQL. La base de datos activa usa Aiven MySQL.
+Node.js, Express, Knex y MySQL 8.4. La API pública actual corre en Render y utiliza AWS RDS en Ohio.
 
-## Requisitos
+| Perfil | Rama | Esquema | Usuario MySQL |
+| --- | --- | --- | --- |
+| QA | qa | riegar_qa | riegar_qa_runtime |
+| Producción | main | riegar_prod | riegar_prod_runtime |
 
-- Node.js 20 o posterior (Nodemailer 10 requiere Node.js 20 o posterior) y npm.
-- Acceso a una base MySQL con las tres migraciones existentes aplicadas.
-- Para Aiven, el certificado CA descargado del servicio y disponible como archivo local.
+El perfil anterior sigue disponible para el despliegue en uso mientras se prepara la migración. El nombre del esquema anterior se mantiene únicamente para que ese servicio pueda arrancar durante la transición.
 
-## Instalación y configuración
+## QA en AWS y Render
 
-```bash
-npm ci
-```
+1. Ejecutá npm ci. Desde una terminal con acceso administrativo a RDS, ejecutá scripts/Preparar-QA-RDS.ps1. Pedirá las claves mediante entrada oculta. Prepara el esquema de QA, aplica las migraciones y comprueba conexión TLS y permisos. Usá la misma clave de QA en Render. Si ya existe el usuario, repetí con su clave vigente.
+2. Configurá un servicio independiente en Render conectado a la rama qa, con node src/staging-server.js como comando de arranque. Cargá RIEGAR_RUNTIME=qa, DB_NAME=riegar_qa, DB_USER=riegar_qa_runtime y DB_PASSWORD. Configurá DB_HOST, DB_PORT=3306, RIEGAR_EXPECTED_DB_HOST y RIEGAR_EXPECTED_DB_UUID_SHA256 con la identidad verificada del RDS. Para TLS usá DB_SSL=true, DB_SSL_VERIFY_IDENTITY=true y el paquete de CA de AWS mediante DB_SSL_CA_PEM o DB_SSL_CA_PATH.
+3. Usá un JWT_SECRET exclusivo de QA, de al menos 32 bytes, y CORS_ORIGIN=http://localhost:5173. Para un sitio QA en Netlify agregá su origen HTTPS exacto en RIEGAR_QA_WEB_ORIGIN. Habilitá RIEGAR_DEMO_ENABLE_V2=true, RIEGAR_DEMO_V2_SCOPE=owners, RIEGAR_FARM_MANAGEMENT_ENABLED=true y RIEGAR_FIELD_SYNC_ENABLED=true para verificar las operaciones.
+4. Comprobá /api/ready. En el frontend apuntá VITE_API_URL a la API de QA y ejecutá npm run dev. Con cuentas ficticias probá login, guardado, historial y aislamiento por propietario.
 
-Copiar `.env.example` a `.env` y completar los valores según el entorno. `.env` y los certificados son locales y no se versionan.
+La API devuelve /api/health cuando Express responde y /api/ready cuando verifica la base. Configurá el correo de QA con credenciales y destinos de prueba únicamente si vas a verificar registro por correo o recuperación.
 
-| Variable | Uso |
-| --- | --- |
-| `PORT` | Puerto HTTP; si falta, usa `4000`. |
-| `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | Conexión MySQL. |
-| `DB_SSL` | `true` para Aiven con TLS; `false` para MySQL local sin TLS. |
-| `DB_SSL_CA_PATH` | Ruta al archivo CA de Aiven; obligatoria cuando `DB_SSL=true`. |
-| `JWT_SECRET` | Clave de firma de JWT. |
-| `EMAIL_USER`, `EMAIL_PASS` | Cuenta Gmail utilizada por `POST /api/contact`. |
-| `CORS_ORIGIN` | Orígenes permitidos separados por comas, por ejemplo `http://localhost:5173,http://127.0.0.1:5173`. |
+## Cambio de esquema en producción
 
-La conexión activa es a **Aiven MySQL**. Configurar sus datos en `DB_*`, poner `DB_SSL=true` y apuntar `DB_SSL_CA_PATH` al CA descargado de Aiven. El backend lee ese archivo y valida el certificado del servidor con `rejectUnauthorized: true`. El CA no debe estar en Git ni en `.env.example`. `DB_SSL=false` permite desarrollo con MySQL local sin TLS. Las variables `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD` y `MYSQLDATABASE` siguen disponibles como alternativa histórica de Railway.
+Una vez aprobado QA, prepará riegar_prod en RDS con usuario propio. Hacé un respaldo y una restauración de prueba. Verificá migraciones, permisos, conteos y registros conocidos. En la ventana de cambio pausá las escrituras para la copia definitiva y apunta el servicio público al perfil production y al usuario riegar_prod_runtime. Conservá la base anterior para comprobar la transición. Validá el sitio y la persistencia antes de reabrir las escrituras.
 
-## Ejecución y comprobaciones
+## Desarrollo local
 
-```bash
-npm start
-```
-
-`GET /api/health` devuelve `{ "status": "ok" }` sin consultar MySQL.
-
-Con la configuración de Aiven cargada, verificar la sesión MySQL:
-
-```bash
-npm run check:db-tls
-```
-
-El comando muestra si TLS está activo, su versión y el cifrado, y falla si `DB_SSL=true` pero la sesión no usa TLS. No imprime credenciales ni el contenido del CA.
-
-## Migraciones Knex
-
-```bash
-npx knex migrate:status --env development
-npx knex migrate:latest --env development
-```
-
-`knexfile.js` usa la misma configuración de conexión para `development` y `production`. Seleccionar el entorno correcto antes de ejecutar comandos Knex. **No ejecutar migraciones destructivas ni rollbacks sobre datos importantes sin un backup verificado.**
+Usá npm test para la suite del backend. El lanzador npm run dev:local del frontend administra el backend y MySQL local. Para administrar migraciones directamente, verificá las variables DB_* antes de ejecutar npx knex migrate:status o npx knex migrate:latest. La cuenta del servicio web usa permisos de aplicación y las migraciones se ejecutan con una cuenta administrativa.
