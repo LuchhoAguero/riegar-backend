@@ -24,6 +24,14 @@ const grants = {
   tareas_historial: "SELECT, INSERT",
 };
 
+function identifyDeniedAccount(error, account) {
+  if (error.code !== "ER_ACCESS_DENIED_ERROR") throw error;
+  throw Object.assign(new Error("MySQL rejected the " + account + " login."), {
+    code: account === "admin" ? "RDS_ADMIN_ACCESS_DENIED" : "QA_RUNTIME_ACCESS_DENIED",
+    cause: error,
+  });
+}
+
 async function provision() {
   const { adminPassword, runtimePassword, ca } = JSON.parse(readFileSync(0, "utf8"));
   if (typeof adminPassword !== "string" || !adminPassword) {
@@ -38,7 +46,7 @@ async function provision() {
   const connection = { host, port: 3306, connectTimeout: 6000,
     ssl: { ca, rejectUnauthorized: true, verifyIdentity: true } };
   const adminOptions = { ...connection, user: "admin", password: adminPassword };
-  const admin = await mysql.createConnection(adminOptions);
+  const admin = await mysql.createConnection(adminOptions).catch(error => identifyDeniedAccount(error, "admin"));
   try {
     const [[identity]] = await admin.query("SELECT @@server_uuid AS uuid, VERSION() AS version, CURRENT_USER() AS account");
     const uuidHash = createHash("sha256").update(identity.uuid.toLowerCase()).digest("hex");
@@ -68,6 +76,8 @@ async function provision() {
         throw Object.assign(new Error("Falló la verificación de permisos o TLS de QA."), { code: "QA_SQL_EVIDENCE_INVALID" });
       }
       console.log("QA verificado: esquema, migraciones, usuario y TLS.");
+    } catch (error) {
+      identifyDeniedAccount(error, profile.account);
     } finally { await runtime.destroy(); }
   } finally { await admin.end(); }
 }
