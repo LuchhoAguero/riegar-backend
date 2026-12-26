@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $server = 'riegar-mysql-ohio.c5q42ay6sp2f.us-east-2.rds.amazonaws.com'
 $tcp = [Net.Sockets.TcpClient]::new()
 try {
